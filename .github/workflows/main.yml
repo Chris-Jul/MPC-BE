@@ -1,84 +1,70 @@
-name: Build MPC-BE
+name: Build CinemaOSD 0.2 - MPC-BE x64
 
 on:
   push:
-    paths-ignore:
-      - .github/workflows/main.yml
-      - '**.txt'
-      - '**.md'
-      - '**.cmd'
-      - '**.bat'
-      - '**.manifest.conf'
-      - '**.manifest.template'
-      - include/Version.h
-  pull_request:
-    paths-ignore:
-      - .github/workflows/main.yml
-      - '**.txt'
-      - '**.md'
-      - '**.cmd'
-      - '**.bat'
-      - '**.vcxproj.filters'
-      - '**.manifest.conf'
-      - '**.manifest.template'
-      - include/Version.h
+    branches:
+      - cinemaosd-1.9.4
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cinemaosd-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 60
-
+    timeout-minutes: 90
     steps:
-      - name: Checkout repository
+      - name: Checkout MPC-BE and submodules
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
           submodules: recursive
 
-      - name: Prepare MSYS
-        run: |
-          curl -sSL https://github.com/Aleksoid1978/MSYS/raw/main/MSYS_MinGW-w64_GCC_1521_x86-x64.7z -o MSYS.7z
-          7z x MSYS.7z -oC:\\MSYS
-          echo '@ECHO OFF' > environments.bat
-          echo 'SET "MPCBE_MSYS=C:\\MSYS"' >> environments.bat
-          echo 'SET "MPCBE_MINGW=C:\\MSYS\\mingw"' >> environments.bat
-          .\\update_gcc.bat
+      - name: Prepare official MPC-BE MSYS toolchain
         shell: pwsh
-
-      - name: Clean
         run: |
-          .\\build.bat Clean All NoWait
-        shell: pwsh
+          curl.exe -fSL https://github.com/Aleksoid1978/MSYS/raw/main/MSYS_MinGW-w64_GCC_1521_x86-x64.7z -o MSYS.7z
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS download failed' }
+          7z x MSYS.7z -oC:\MSYS
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS extraction failed' }
+          @('@ECHO OFF', 'SET "MPCBE_MSYS=C:\MSYS"', 'SET "MPCBE_MINGW=C:\MSYS\mingw"') | Set-Content -Encoding ascii environments.bat
+          cmd /c update_gcc.bat
+          if ($LASTEXITCODE -ne 0) { throw 'update_gcc failed' }
 
-      - name: Build MPC-BE
+      - name: Compile and package portable x64
+        shell: pwsh
         run: |
-          .\\build.bat Build Packages NoWait
-        shell: pwsh
+          cmd /c build.bat Build x64 Zip VS2022 NoWait
+          if ($LASTEXITCODE -ne 0) { throw "MPC-BE build failed: $LASTEXITCODE" }
+          $exe = Get-Item '_bin/mpc-be_x64/mpc-be64.exe' -ErrorAction Stop
+          # PE header verifies AMD64, not x86.
+          $stream = [System.IO.File]::OpenRead($exe.FullName)
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid executable' }
+            $stream.Position = 0x3c
+            $offset = $reader.ReadInt32()
+            $stream.Position = $offset
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Not an AMD64 PE' }
+          } finally { $stream.Dispose() }
+          $packages = @(Get-ChildItem '_bin/Packages' -Recurse -File -Filter 'MPC-BE*.x64.7z')
+          if ($packages.Count -ne 1) { throw "Expected one x64 portable archive, found $($packages.Count)" }
+          New-Item -ItemType Directory -Force artifact | Out-Null
+          $out = 'artifact/MPC-BE.1.9.4.x64-CinemaOSD-0.2-TEST.7z'
+          Copy-Item $packages[0].FullName $out
+          7z t $out
+          if ($LASTEXITCODE -ne 0) { throw 'Portable archive failed integrity check' }
+          Get-FileHash $out -Algorithm SHA256 | Format-List | Out-File artifact/SHA256.txt
+          Copy-Item docs/CinemaOSD.md artifact/LISEZ-MOI.md
 
-      - name: Upload Installer x64
+      - name: Upload CinemaOSD x64 portable test
         uses: actions/upload-artifact@v7
         with:
-          name: "Installer x64" 
-          path: _bin/Packages/**/MPC-BE*.x64-installer.zip
-          compression-level: 0
-
-      - name: Upload Zip x64
-        uses: actions/upload-artifact@v7
-        with:
-          name: "Zip x64" 
-          path: _bin/Packages/**/MPC-BE*.x64.7z
-          compression-level: 0
-
-      - name: Upload Installer x86
-        uses: actions/upload-artifact@v7
-        with:
-          name: "Installer x86" 
-          path: _bin/Packages/**/MPC-BE*.x86-installer.zip
-          compression-level: 0
-
-      - name: Upload Zip x86
-        uses: actions/upload-artifact@v7
-        with:
-          name: "Zip x86" 
-          path: _bin/Packages/**/MPC-BE*.x86.7z
+          name: MPC-BE-1.9.4-x64-CinemaOSD-0.2-TEST
+          path: artifact/
+          if-no-files-found: error
           compression-level: 0

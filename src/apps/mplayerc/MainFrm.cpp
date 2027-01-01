@@ -971,6 +971,8 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
 void CMainFrame::OnDestroy()
 {
+	KillTimer(TIMER_CINEMAOSD);
+	m_CinemaOSD.Reset();
 	WTSUnRegisterSessionNotification();
 
 	ShowTrayIcon(false);
@@ -1314,8 +1316,92 @@ BOOL CMainFrame::PreCreateWindow(CREATESTRUCT& cs)
 	return TRUE;
 }
 
+// CinemaOSD: use the same video destination as the renderer, not the player window.
+bool CMainFrame::CinemaOSDContext(CRect& picture, CRect& viewport)
+{
+	if (m_eMediaLoadState != MLS_LOADED || GetPlaybackMode() != PM_FILE ||
+		m_bAudioOnly || m_bEndOfStream || !m_pVideoWnd ||
+		m_bInMenu || m_bInOptions || IsD3DFullScreenMode() ||
+		m_bIsMadVRExclusiveMode || m_bIsMPCVRExclusiveMode ||
+		!::IsWindow(m_pVideoWnd->GetSafeHwnd()) || !m_pVideoWnd->IsWindowVisible() ||
+		::GetForegroundWindow() != m_hWnd || IsIconic()) {
+		return false;
+	}
+	GUITHREADINFO info = { sizeof(info) };
+	if (::GetGUIThreadInfo(::GetCurrentThreadId(), &info) &&
+		(info.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE))) {
+		return false;
+	}
+	if (m_CinemaVideoRect.IsRectEmpty() || m_CinemaViewport.IsRectEmpty()) {
+		return false;
+	}
+	picture = m_CinemaVideoRect;
+	viewport = m_CinemaViewport;
+	m_pVideoWnd->ClientToScreen(&picture);
+	m_pVideoWnd->ClientToScreen(&viewport);
+	return true;
+}
+
+bool CMainFrame::CinemaOSDTick(bool force)
+{
+	CRect picture, viewport;
+	if (!CinemaOSDContext(picture, viewport)) {
+		m_CinemaOSD.Reset();
+		return false;
+	}
+	const OAFilterState state = GetMediaState();
+	if (state != State_Running && state != State_Paused) {
+		m_CinemaOSD.Reset();
+		return false;
+	}
+	m_CinemaOSD.Tick(m_hWnd, picture, viewport, state == State_Paused,
+		GetPos(), GetDur(), m_pCB.p, force);
+	return true;
+}
+
+bool CMainFrame::CinemaOSDKey(MSG* pMsg)
+{
+	if (pMsg->message == WM_KEYUP && pMsg->wParam == VK_ESCAPE) {
+		m_CinemaEscapeDown = false;
+	}
+	if (pMsg->message != WM_KEYDOWN ||
+		(::GetKeyState(VK_CONTROL) & 0x8000) ||
+		(::GetKeyState(VK_MENU) & 0x8000) ||
+		(::GetKeyState(VK_SHIFT) & 0x8000)) {
+		return false;
+	}
+	const UINT key = static_cast<UINT>(pMsg->wParam);
+	if (key != VK_RETURN && key != VK_F9 && key != VK_ESCAPE &&
+		key != VK_UP && key != VK_DOWN && key != VK_PRIOR && key != VK_NEXT) {
+		return false;
+	}
+	// Do not capture Enter in an edit field, playlist or modal dialog.
+	const HWND view = m_pVideoWnd ? m_pVideoWnd->GetSafeHwnd() : nullptr;
+	if (!view || (pMsg->hwnd != m_hWnd && pMsg->hwnd != view &&
+		!::IsChild(view, pMsg->hwnd))) {
+		return false;
+	}
+	const bool repeat = (static_cast<ULONG_PTR>(pMsg->lParam) & (1UL << 30)) != 0;
+	if (key == VK_ESCAPE && repeat && m_CinemaEscapeDown &&
+		::GetForegroundWindow() == m_hWnd) {
+		return true;
+	}
+	if (key == VK_ESCAPE && !repeat) m_CinemaEscapeDown = false;
+	if (!CinemaOSDTick(true)) return false;
+	REFERENCE_TIME target = -1;
+	if (!m_CinemaOSD.Key(key, repeat, target)) return false;
+	if (key == VK_ESCAPE) m_CinemaEscapeDown = true;
+	if (target >= 0) {
+		SeekTo(target, false);
+	}
+	CinemaOSDTick(true);
+	return true;
+}
+
 BOOL CMainFrame::PreTranslateMessage(MSG* pMsg)
 {
+	if (CinemaOSDKey(pMsg)) return TRUE;
+
 	if (pMsg->message == WM_KEYDOWN) {
 		if (pMsg->wParam == VK_ESCAPE) {
 			const bool bEscapeNotAssigned = !AssignedKeyToCmd(VK_ESCAPE);
@@ -2495,6 +2581,10 @@ LRESULT CMainFrame::OnHotKey(WPARAM wParam, LPARAM lParam)
 
 void CMainFrame::OnTimer(UINT_PTR nIDEvent)
 {
+	if (nIDEvent == TIMER_CINEMAOSD) {
+		CinemaOSDTick();
+		return;
+	}
 	CAppSettings& s = AfxGetAppSettings();
 
 	switch (nIDEvent) {
@@ -8392,6 +8482,10 @@ void CMainFrame::OnPlayPause()
 	}
 
 	SetPlayState(PS_PAUSE);
+	if (m_eMediaLoadState == MLS_LOADED) {
+		SetTimer(TIMER_CINEMAOSD, 125, nullptr);
+		CinemaOSDTick();
+	}
 }
 
 void CMainFrame::OnPlayPlayPause()
@@ -8677,6 +8771,7 @@ void CMainFrame::OnPlaySeekBegin()
 
 void CMainFrame::SetTimersPlay()
 {
+	SetTimer(TIMER_CINEMAOSD, 125, nullptr);
 	SetTimer(TIMER_STREAMPOSPOLLER, 40, nullptr);
 	SetTimer(TIMER_STREAMPOSPOLLER2, 500, nullptr);
 	SetTimer(TIMER_STATS, 1000, nullptr);
@@ -8684,6 +8779,9 @@ void CMainFrame::SetTimersPlay()
 
 void CMainFrame::KillTimersStop()
 {
+	KillTimer(TIMER_CINEMAOSD);
+	m_CinemaOSD.Reset();
+	m_CinemaEscapeDown = false;
 	KillTimer(TIMER_STREAMPOSPOLLER2);
 	KillTimer(TIMER_STREAMPOSPOLLER);
 	KillTimer(TIMER_STATS);
@@ -11640,6 +11738,12 @@ void CMainFrame::MoveVideoWindow(bool bShowStats/* = false*/, bool bForcedSetVid
 			}
 		}
 
+		// rVid is relative to the renderer viewport rWnd. Keep the actual visible
+		// destination separately: m_wndView.GetVideoRect() may include letterbox bars.
+		m_CinemaViewport = rWnd;
+		CRect cinemaPicture = rVid;
+		cinemaPicture.OffsetRect(rWnd.TopLeft());
+		m_CinemaVideoRect.IntersectRect(&cinemaPicture, &rWnd);
 		if (GetRenderersSettings().iVideoRenderer == VIDRNDT_EVR) {
 			m_wndView.SetVideoRect(rVid);
 		} else {
@@ -11654,6 +11758,8 @@ void CMainFrame::MoveVideoWindow(bool bShowStats/* = false*/, bool bForcedSetVid
 			SendStatusMessage(info, 3000);
 		}
 	} else {
+		m_CinemaVideoRect.SetRectEmpty();
+		m_CinemaViewport.SetRectEmpty();
 		m_wndView.SetVideoRect();
 	}
 }
@@ -17945,6 +18051,11 @@ bool CMainFrame::DisplayChange()
 
 void CMainFrame::CloseMedia(BOOL bNextIsOpened/* = FALSE*/)
 {
+	KillTimer(TIMER_CINEMAOSD);
+	m_CinemaOSD.Reset();
+	m_CinemaEscapeDown = false;
+	m_CinemaVideoRect.SetRectEmpty();
+	m_CinemaViewport.SetRectEmpty();
 	if (m_eMediaLoadState == MLS_CLOSING || m_eMediaLoadState == MLS_CLOSED) {
 		return;
 	}

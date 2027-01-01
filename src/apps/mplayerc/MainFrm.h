@@ -67,6 +67,7 @@
 #include <evr9.h>
 #include <Il21dec.h>
 #include "OSD.h"
+#include "CinemaOSD.h"
 #include "LcdSupport.h"
 #include "MpcApi.h"
 #include "filters/renderer/SyncClock/SyncClock.h"
@@ -395,7 +396,8 @@ public:
 		TIMER_FLYBARWINDOWHIDER,
 		TIMER_DM_AUTOCHANGING,
 		TIMER_PAUSE,
-		TIMER_MOUSE_LEFT_LONGPRESS_SPEED
+		TIMER_MOUSE_LEFT_LONGPRESS_SPEED,
+		TIMER_CINEMAOSD
 	};
 
 	void SetColorMenu();
@@ -1200,6 +1202,13 @@ public:
 	CSvgImage  m_svgTaskbarButtons;
 	CImageList m_pTaskbarStateIconsImages;
 	COSD       m_OSD;
+	CCinemaOSD m_CinemaOSD;
+	CRect m_CinemaVideoRect{0, 0, 0, 0};
+	CRect m_CinemaViewport{0, 0, 0, 0};
+	bool m_CinemaEscapeDown = false;
+	bool CinemaOSDContext(CRect& picture, CRect& viewport);
+	bool CinemaOSDTick(bool force = false);
+	bool CinemaOSDKey(MSG* pMsg);
 
 	CString		GetSystemLocalTime();
 	int			m_nCurSubtitle;

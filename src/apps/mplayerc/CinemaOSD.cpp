@@ -1,0 +1,517 @@
+/*
+ * Native CinemaOSD, adapted from the CinemaOSD v0.2 MPC-BE companion.
+ * Distributed under the GNU General Public License, version 3 or later.
+ */
+#include "stdafx.h"
+#include "CinemaOSD.h"
+#include <gdiplus.h>
+#include <ctime>
+#include <cwctype>
+#include <limits>
+#include <regex>
+
+#pragma comment(lib, "gdiplus.lib")
+
+namespace {
+using namespace Gdiplus;
+constexpr REFERENCE_TIME TicksPerSecond = 10000000;
+const Color Gold(255, 255, 178, 65), Blue(255, 19, 163, 223);
+const Color Pale(255, 236, 239, 244), Shade(195, 0, 0, 0);
+const Color Grey(194, 130, 142, 155);
+
+std::wstring TimeText(REFERENCE_TIME value)
+{
+    if (value < 0) return L"\u2212\u2212:\u2212\u2212:\u2212\u2212";
+    const auto t = value / TicksPerSecond;
+    wchar_t buffer[32] = {};
+    swprintf_s(buffer, L"%02lld:%02lld:%02lld",
+               static_cast<long long>(t / 3600),
+               static_cast<long long>(t / 60 % 60),
+               static_cast<long long>(t % 60));
+    return buffer;
+}
+
+std::wstring ClockText(time_t t)
+{
+    tm local = {};
+    wchar_t buffer[16] = {};
+    if (localtime_s(&local, &t) != 0 ||
+        !wcsftime(buffer, _countof(buffer), L"%H:%M", &local))
+        return L"\u2212\u2212:\u2212\u2212";
+    return buffer;
+}
+
+std::wstring Normalize(std::wstring text)
+{
+    std::wstring result;
+    bool space = false;
+    for (wchar_t ch : text) {
+        if (iswspace(ch)) {
+            space = !result.empty();
+        } else {
+            if (space) result += L' ';
+            result += ch;
+            space = false;
+        }
+    }
+    return result;
+}
+
+std::wstring ChapterLabel(const std::wstring& name, int index)
+{
+    wchar_t number[24] = {};
+    swprintf_s(number, L"%02d", index + 1);
+    if (name.empty()) return std::wstring(L"Chapitre ") + number;
+    static const std::wregex prefix(LR"(^(\d+\s*[.\-:)]|chap(itre|ter)?\s+\d+))",
+                                    std::regex_constants::icase);
+    if (std::regex_search(name, prefix)) return name;
+    return std::wstring(number) + L". " + name;
+}
+
+void TrimOne(std::wstring& text)
+{
+    if (text.empty()) return;
+    const auto last = text.back();
+    text.pop_back();
+    if (last >= 0xDC00 && last <= 0xDFFF &&
+        !text.empty() && text.back() >= 0xD800 && text.back() <= 0xDBFF)
+        text.pop_back();
+}
+
+void Fill(Graphics& g, Color color, REAL x, REAL y, REAL w, REAL h)
+{
+    if (w <= 0 || h <= 0) return;
+    SolidBrush fill(color);
+    g.FillRectangle(&fill, x, y, w, h);
+}
+
+void RectStroke(Graphics& g, Color color, REAL x, REAL y, REAL w, REAL h,
+                REAL stroke)
+{
+    if (w <= 0 || h <= 0) return;
+    Fill(g, color, x, y, w, h);
+    Pen outline(Shade, stroke);
+    g.DrawRectangle(&outline, x, y, w, h);
+}
+
+// Use outlined glyphs like the reference WPF panel, with a single-line fit.
+void PutText(Graphics& g, std::wstring text, REAL x, REAL cy, REAL size,
+             REAL maxWidth, bool center, bool bold, Color color)
+{
+    if (text.empty() || maxWidth < 1 || size <= 0) return;
+    if (text.size() > 240) {
+        while (text.size() > 239) TrimOne(text);
+        text += L'\u2026';
+    }
+
+    FontFamily regular(L"Segoe UI");
+    FontFamily semibold(L"Segoe UI Semibold");
+    const FontFamily* family = bold && semibold.IsAvailable() ? &semibold : &regular;
+    const int style = bold && family == &regular ? FontStyleBold : FontStyleRegular;
+    if (!family->IsAvailable()) family = FontFamily::GenericSansSerif();
+    StringFormat format(StringFormat::GenericTypographic());
+    format.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
+    GraphicsPath path;
+    RectF bounds;
+    auto build = [&](const std::wstring& value, REAL fontSize) {
+        path.Reset();
+        path.AddString(value.c_str(), static_cast<INT>(value.size()), family,
+                       style, fontSize, PointF(0, 0), &format);
+        path.GetBounds(&bounds);
+    };
+    build(text, size);
+    const REAL outlineWidth = (std::max)(1.3f, size * 0.122f);
+    const REAL available = (std::max)(1.0f, maxWidth - outlineWidth);
+    REAL fitted = size;
+    if (bounds.Width > available) {
+        fitted = (std::max)(size * 0.78f, size * available / bounds.Width);
+        build(text, fitted);
+    }
+    if (bounds.Width > available) {
+        while (!text.empty()) {
+            TrimOne(text);
+            build(text + L"\u2026", fitted);
+            if (bounds.Width <= available) break;
+        }
+        if (bounds.Width > available) return;
+    }
+    Matrix move;
+    move.Translate(x - bounds.X - (center ? bounds.Width / 2 : 0),
+                   cy - bounds.Y - bounds.Height / 2);
+    path.Transform(&move);
+    Pen shadow(Shade, outlineWidth);
+    shadow.SetLineJoin(LineJoinRound);
+    SolidBrush ink(color);
+    g.DrawPath(&shadow, &path);
+    g.FillPath(&ink, &path);
+}
+
+void Pair(Graphics& g, const wchar_t* label, const std::wstring& value,
+          REAL x, REAL y, REAL u, REAL width)
+{
+    PutText(g, label, x, y - 31*u, 19*u, width, true, false, Gold);
+    PutText(g, value, x, y, 30*u, width, true, true, Gold);
+}
+
+LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_ERASEBKGND) return TRUE;
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+} // namespace
+
+CCinemaOSD::~CCinemaOSD()
+{
+    Reset();
+    if (m_window && ::IsWindow(m_window)) ::DestroyWindow(m_window);
+    FreeSurface();
+    if (m_gdiToken) Gdiplus::GdiplusShutdown(m_gdiToken);
+}
+
+void CCinemaOSD::Hide()
+{
+    if (m_window && ::IsWindow(m_window) && m_visible)
+        ::ShowWindow(m_window, SW_HIDE);
+    m_visible = false;
+}
+
+void CCinemaOSD::Reset()
+{
+    Hide();
+    m_manual = m_list = m_pauseHidden = m_paused = m_mouseIn = false;
+    m_mouseUntil = m_tipUntil = m_lastDraw = 0;
+    m_mouse = { LONG_MIN, LONG_MIN };
+    m_chapters.clear();
+    m_tip.clear();
+    m_selected = 0;
+    m_lastPicture.SetRectEmpty();
+    m_dirty = true;
+}
+
+void CCinemaOSD::Dismiss()
+{
+    m_manual = m_list = false;
+    m_pauseHidden = true;
+    m_mouseUntil = m_tipUntil = 0;
+    m_tip.clear();
+    m_dirty = true;
+    Hide();
+}
+
+void CCinemaOSD::FreeSurface()
+{
+    if (m_dc && m_oldBitmap) ::SelectObject(m_dc, m_oldBitmap);
+    if (m_bitmap) ::DeleteObject(m_bitmap);
+    if (m_dc) ::DeleteDC(m_dc);
+    m_dc = nullptr;
+    m_bitmap = nullptr;
+    m_oldBitmap = nullptr;
+    m_bits = nullptr;
+    m_width = m_height = 0;
+}
+
+bool CCinemaOSD::EnsureSurface(int w, int h)
+{
+    if (m_dc && m_bits && w == m_width && h == m_height) return true;
+    FreeSurface();
+    if (w < 120 || h < 80 || w > 16384 || h > 16384 ||
+        static_cast<unsigned long long>(w) * h > 90000000ULL) return false;
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    m_dc = ::CreateCompatibleDC(nullptr);
+    if (!m_dc) return false;
+    m_bitmap = ::CreateDIBSection(m_dc, &info, DIB_RGB_COLORS, &m_bits, nullptr, 0);
+    if (!m_bitmap || !m_bits) { FreeSurface(); return false; }
+    m_oldBitmap = ::SelectObject(m_dc, m_bitmap);
+    if (!m_oldBitmap || m_oldBitmap == HGDI_ERROR) {
+        m_oldBitmap = nullptr;
+        FreeSurface();
+        return false;
+    }
+    m_width = w; m_height = h;
+    return true;
+}
+
+bool CCinemaOSD::EnsureWindow(HWND owner)
+{
+    if (m_window && ::IsWindow(m_window)) return true;
+    m_window = nullptr;
+    if (!m_gdiToken) {
+        Gdiplus::GdiplusStartupInput input;
+        if (Gdiplus::GdiplusStartup(&m_gdiToken, &input, nullptr) != Gdiplus::Ok) {
+            m_gdiToken = 0;
+            return false;
+        }
+    }
+    static const wchar_t className[] = L"MPCBE_CinemaOSD02";
+    const HINSTANCE instance = ::GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.hInstance = instance;
+    wc.lpfnWndProc = OverlayProc;
+    wc.lpszClassName = className;
+    if (!::RegisterClassExW(&wc) && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return false;
+    m_window = ::CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT |
+        WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, className, L"CinemaOSD",
+        WS_POPUP, 0, 0, 0, 0, owner, nullptr, instance, nullptr);
+    return m_window != nullptr;
+}
+
+int CCinemaOSD::Current() const
+{
+    int result = -1;
+    for (int i = 0; i < static_cast<int>(m_chapters.size()); ++i) {
+        if (m_chapters[i].start > m_position) break;
+        result = i;
+    }
+    return result;
+}
+
+void CCinemaOSD::ReadChapters(IDSMChapterBag* chapters)
+{
+    std::vector<Chapter> result;
+    if (chapters) {
+        const auto count = chapters->ChapGetCount();
+        for (DWORD i = 0; i < count; ++i) {
+            CComBSTR name;
+            REFERENCE_TIME start = 0;
+            if (SUCCEEDED(chapters->ChapGet(i, &start, &name)) && start >= 0) {
+                result.push_back({start, Normalize(name.m_str ?
+                    std::wstring(name.m_str, name.Length()) : std::wstring())});
+            }
+        }
+        std::stable_sort(result.begin(), result.end(),
+            [](const Chapter& a, const Chapter& b) { return a.start < b.start; });
+    }
+    m_chapters.swap(result);
+    if (m_chapters.empty()) {
+        m_selected = 0;
+        m_list = false;
+    } else {
+        m_selected = std::clamp(m_selected, 0, static_cast<int>(m_chapters.size()) - 1);
+    }
+}
+
+bool CCinemaOSD::WantsDisplay(ULONGLONG now) const
+{
+    return m_manual || m_list || (m_paused && !m_pauseHidden) ||
+        now < m_mouseUntil || now < m_tipUntil;
+}
+
+bool CCinemaOSD::Key(UINT key, bool repeat, REFERENCE_TIME& seekTarget)
+{
+    seekTarget = -1;
+    const auto now = ::GetTickCount64();
+    if (key == VK_RETURN || key == VK_F9) {
+        if (repeat) return true;
+    } else if (key == VK_ESCAPE) {
+        if (!WantsDisplay(now)) return false;
+        if (repeat) return true;
+        Dismiss();
+        return true;
+    } else if (!(m_list && (key == VK_UP || key == VK_DOWN ||
+                            key == VK_PRIOR || key == VK_NEXT))) {
+        return false;
+    }
+    if (key == VK_RETURN) {
+        if (m_list && !m_chapters.empty()) {
+            seekTarget = m_chapters[m_selected].start;
+            Dismiss();
+        } else if (WantsDisplay(now)) {
+            Dismiss();
+        } else {
+            m_manual = true;
+            m_pauseHidden = false;
+        }
+    } else if (key == VK_F9) {
+        if (m_list) Dismiss();
+        else if (m_chapters.empty()) {
+            m_tip = L"Aucun chapitre int\u00e9gr\u00e9";
+            m_tipUntil = now + 2000;
+        } else {
+            m_list = true;
+            m_selected = (std::max)(0, Current());
+            m_tip.clear();
+            m_tipUntil = 0;
+        }
+    } else {
+        int delta = key == VK_UP ? -1 : key == VK_DOWN ? 1 :
+                    key == VK_PRIOR ? -8 : 8;
+        m_selected = std::clamp(m_selected + delta, 0,
+                               static_cast<int>(m_chapters.size()) - 1);
+    }
+    m_dirty = true;
+    return true;
+}
+
+void CCinemaOSD::Tick(HWND owner, const CRect& picture, const CRect& viewport,
+                      bool paused, REFERENCE_TIME position, REFERENCE_TIME duration,
+                      IDSMChapterBag* chapters, bool force)
+{
+    if (picture.Width() < 120 || picture.Height() < 80) {
+        Reset();
+        return;
+    }
+    const auto now = ::GetTickCount64();
+    m_position = position;
+    m_duration = duration;
+    if (m_paused != paused) {
+        m_paused = paused;
+        m_pauseHidden = false;
+        m_dirty = true;
+    }
+    POINT mouse = {};
+    if (::GetCursorPos(&mouse)) {
+        const bool inside = viewport.PtInRect(mouse) != FALSE;
+        const bool edge = inside && (mouse.y >= viewport.bottom - 12 ||
+            (mouse.x >= picture.left && mouse.x < picture.right &&
+             std::abs(mouse.y - picture.bottom) < 14));
+        if (edge && (!m_mouseIn || mouse.x != m_mouse.x || mouse.y != m_mouse.y) &&
+            !m_list) {
+            m_mouseUntil = now + 4000;
+            m_dirty = true;
+        }
+        m_mouse = mouse;
+        m_mouseIn = edge;
+    }
+    if (now >= m_tipUntil && !m_tip.empty()) {
+        m_tip.clear();
+        m_dirty = true;
+    }
+    if (force || WantsDisplay(now)) {
+        if (force || m_dirty || !m_visible || picture != m_lastPicture ||
+            now - m_lastDraw >= 440) {
+            // MPC-BE has already assembled its chapter bag from the active splitter.
+            ReadChapters(chapters);
+            if (WantsDisplay(now)) {
+                Draw(owner, picture);
+                m_lastDraw = now;
+                m_lastPicture = picture;
+                m_dirty = false;
+                return;
+            }
+        }
+    }
+    if (!WantsDisplay(now)) Hide();
+}
+
+void CCinemaOSD::Draw(HWND owner, const CRect& picture)
+{
+    using namespace Gdiplus;
+    const int width = picture.Width(), height = picture.Height();
+    if (!EnsureWindow(owner) || !EnsureSurface(width, height)) {
+        Hide();
+        return;
+    }
+    const REAL w = static_cast<REAL>(width), h = static_cast<REAL>(height);
+    const REAL u = (std::min)(w / 1920.0f, h / 770.0f);
+    const int current = Current();
+    {
+        Bitmap bitmap(width, height, width * 4, PixelFormat32bppPARGB,
+                      static_cast<BYTE*>(m_bits));
+        Graphics g(&bitmap);
+        if (bitmap.GetLastStatus() != Ok || g.GetLastStatus() != Ok) {
+            Hide();
+            return;
+        }
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(PixelOffsetModeHalf);
+        g.Clear(Color(0, 0, 0, 0));
+        if (m_list && !m_chapters.empty()) {
+            const REAL line = 59*u;
+            const int count = (std::min)(static_cast<int>(m_chapters.size()),
+                                         (std::max)(1, static_cast<int>(h*0.86f/line)));
+            const int first = std::clamp(m_selected-count/2, 0,
+                                      static_cast<int>(m_chapters.size())-count);
+            const REAL top = (h-line*count)/2;
+            LinearGradientBrush gradient(PointF(0, 0), PointF(w*.58f, 0),
+                                         Color(162, 0, 0, 0), Color(0, 0, 0, 0));
+            g.FillRectangle(&gradient, 0.0f, 0.0f, w*.58f, h);
+            for (int j = 0; j < count; ++j) {
+                const int i = first + j;
+                const REAL y = top + line*(j+.5f);
+                if (i == current && i != m_selected) {
+                    SolidBrush dot(Gold);
+                    Pen pen(Shade, u);
+                    g.FillEllipse(&dot, w*.018f-4*u, y-4*u, 8*u, 8*u);
+                    g.DrawEllipse(&pen, w*.018f-4*u, y-4*u, 8*u, 8*u);
+                }
+                PutText(g, ChapterLabel(m_chapters[i].name, i), w*.029f, y,
+                        29*u, w*.66f, false, i == m_selected,
+                        i == m_selected ? Gold : Pale);
+            }
+        } else {
+            const REAL x = w*.023f, right = w-x, y = h-40*u, baseY = y-44*u;
+            LinearGradientBrush gradient(PointF(0, h-165*u), PointF(0, h),
+                                         Color(0, 0, 0, 0), Color(144, 0, 0, 0));
+            g.FillRectangle(&gradient, 0.0f, h-165*u, w, 165*u);
+            const time_t now = time(nullptr);
+            const REFERENCE_TIME left = m_duration > 0 && m_position >= 0
+                ? (std::max)(REFERENCE_TIME(0), m_duration-m_position) : -1;
+            Pair(g, L"Heure actuelle", ClockText(now), right-258*u,79*u,u,165*u);
+            const auto deadline = left >= 0 && left / TicksPerSecond < 315360000
+                ? ClockText(now + static_cast<time_t>(left/TicksPerSecond))
+                : L"\u2212\u2212:\u2212\u2212";
+            Pair(g, L"Fin pr\u00e9vue", deadline, right-77*u,79*u,u,150*u);
+            const REAL cw = 218*u;
+            Pair(g,L"Temps \u00e9coul\u00e9",TimeText(m_position),right-cw*2.5f,baseY,u,cw*.83f);
+            Pair(g,L"Dur\u00e9e totale",TimeText(m_duration),right-cw*1.5f,baseY,u,cw*.83f);
+            Pair(g,L"Temps restant",(left>=0?std::wstring(L"\u2212"):L"")+TimeText(left),
+                 right-cw*.5f,baseY,u,cw*.92f);
+            for (int j=1; j<=2; ++j)
+                PutText(g,L"/",right-cw*j,baseY,30*u,25*u,true,true,Gold);
+            if (current>=0)
+                PutText(g,ChapterLabel(m_chapters[current].name,current),x,baseY,
+                        31*u,right-x-cw*3-35*u,false,true,Gold);
+            const REAL full = right-x;
+            RectStroke(g,Grey,x,y-3*u,full,6*u,u);
+            if (m_duration>0 && m_position>=0) {
+                const REAL played = full*static_cast<REAL>(std::clamp(
+                    static_cast<double>(m_position)/m_duration, 0.0, 1.0));
+                Fill(g,Blue,x,y-3*u,played,6*u);
+                for (const auto& ch : m_chapters) {
+                    if (ch.start > m_duration) break;
+                    const REAL at=x+full*static_cast<REAL>(static_cast<double>(ch.start)/m_duration);
+                    RectStroke(g,Pale,at-1.5f*u,y-9*u,3*u,18*u,u);
+                }
+                // Rounded orange cursor, 10 x 26 reference units.
+                const REAL cx=x+played-5*u, cy=y-13*u, d=4*u;
+                GraphicsPath cursor;
+                cursor.AddArc(cx,cy,d,d,180,90);
+                cursor.AddArc(cx+10*u-d,cy,d,d,270,90);
+                cursor.AddArc(cx+10*u-d,cy+26*u-d,d,d,0,90);
+                cursor.AddArc(cx,cy+26*u-d,d,d,90,90);
+                cursor.CloseFigure();
+                SolidBrush brush(Gold);
+                Pen pen(Shade,2*u);
+                g.FillPath(&brush,&cursor);
+                g.DrawPath(&pen,&cursor);
+            }
+        }
+        if (!m_tip.empty())
+            PutText(g,m_tip,w*.5f,h*.5f,28*u,w*.9f,true,true,Gold);
+        g.Flush(FlushIntentionSync);
+    }
+    POINT dst = {picture.left, picture.top}, origin = {};
+    SIZE size = {width,height};
+    BLENDFUNCTION blend = {AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    HDC screen = ::GetDC(nullptr);
+    const BOOL success = screen && ::UpdateLayeredWindow(m_window,screen,&dst,&size,
+                           m_dc,&origin,0,&blend,ULW_ALPHA);
+    if (screen) ::ReleaseDC(nullptr,screen);
+    if (!success) {
+        Hide();
+        return;
+    }
+    ::SetWindowPos(m_window, HWND_TOP, 0,0,0,0,
+                   SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    m_visible = true;
+}
