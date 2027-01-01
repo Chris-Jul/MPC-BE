@@ -4,6 +4,7 @@
  */
 #include "stdafx.h"
 #include "CinemaOSD.h"
+#include "CinemaOSDGeometry.h"
 #include <gdiplus.h>
 #include <ctime>
 #include <cwctype>
@@ -160,14 +161,166 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     if (msg == WM_ERASEBKGND) return TRUE;
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
+// FrankyRenderer's documented same-process status protocol. A dedicated
+// reply HWND avoids interfering with MPC-BE's own WM_COPYDATA slave API.
+HWND FindFrankyControl()
+{
+    const auto pid = ::GetCurrentProcessId();
+    const auto title = std::to_wstring(pid);
+    HWND channel = ::FindWindowExW(HWND_MESSAGE, nullptr,
+                                   L"FrankyRendererControl", title.c_str());
+    DWORD peer = 0;
+    if (channel) ::GetWindowThreadProcessId(channel, &peer);
+    return peer == pid ? channel : nullptr;
+}
+
+struct RatioReply {
+    HWND channel = nullptr;
+    ULONG_PTR serial = 0;
+    bool received = false;
+    double ratio = 0;
+};
+
+LRESULT CALLBACK RatioReplyProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (msg == WM_NCCREATE) {
+        auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                            reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    } else if (msg == WM_COPYDATA) {
+        auto* reply = reinterpret_cast<RatioReply*>(
+            ::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
+        if (!reply || !reply->channel || reply->channel != reinterpret_cast<HWND>(wParam) ||
+            !data || data->dwData != reply->serial || !data->lpData ||
+            data->cbData == 0 || data->cbData > 512 * 1024) return FALSE;
+        std::string_view status(static_cast<const char*>(data->lpData), data->cbData);
+        while (!status.empty() && status.back() == '\0') status.remove_suffix(1);
+        reply->ratio = CinemaOSDGeometry::ReadPictureRatio(status);
+        reply->received = true;
+        return TRUE;
+    }
+    return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+}
 } // namespace
 
 CCinemaOSD::~CCinemaOSD()
 {
     Reset();
+    StopRatioWorker();
     if (m_window && ::IsWindow(m_window)) ::DestroyWindow(m_window);
     FreeSurface();
     if (m_gdiToken) Gdiplus::GdiplusShutdown(m_gdiToken);
+}
+
+void CCinemaOSD::RefinePicture(CRect& picture)
+{
+    // Do not start a worker when a different video renderer is in use.
+    if (!m_ratioThread.joinable()) {
+        if (!FindFrankyControl()) return;
+        m_ratioWake = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!m_ratioWake) return;
+        try {
+            m_ratioThread = std::thread([this] { RatioWorker(); });
+        } catch (...) {
+            ::CloseHandle(m_ratioWake);
+            m_ratioWake = nullptr;
+            return;
+        }
+    }
+    if (!m_ratioActive.exchange(true)) ::SetEvent(m_ratioWake);
+
+    double ratio = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_ratioMutex);
+        if (m_resultEpoch == m_ratioEpoch.load()) ratio = m_pictureRatio;
+    }
+    const auto fitted = CinemaOSDGeometry::FitPicture(
+        {static_cast<int>(picture.left), static_cast<int>(picture.top),
+         static_cast<int>(picture.right), static_cast<int>(picture.bottom)}, ratio);
+    picture.SetRect(fitted.left, fitted.top, fitted.right, fitted.bottom);
+}
+
+void CCinemaOSD::RatioWorker()
+{
+    RatioReply reply;
+    const HINSTANCE instance = ::GetModuleHandleW(nullptr);
+    const wchar_t className[] = L"MPCBE_CinemaOSDRatioReply";
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.hInstance = instance;
+    wc.lpfnWndProc = RatioReplyProc;
+    wc.lpszClassName = className;
+    if (!::RegisterClassExW(&wc) && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return;
+
+    HWND receiver = ::CreateWindowExW(0, className, L"", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, instance, &reply);
+    if (!receiver) return;
+
+    while (!m_ratioStop.load()) {
+        if (m_ratioActive.load()) {
+            const auto epoch = m_ratioEpoch.load();
+            reply.channel = FindFrankyControl();
+            reply.received = false;
+            reply.ratio = 0;
+            if (reply.channel) {
+                ++reply.serial;
+                // status is read-only. FrankyRenderer sends the response
+                // synchronously back to receiver. Do NOT use SMTO_BLOCK,
+                // or the reply cannot be dispatched on this thread.
+                char request[] = "status";
+                COPYDATASTRUCT data = {reply.serial, static_cast<DWORD>(sizeof(request) - 1), request};
+                DWORD_PTR result = 0;
+                const auto sent = ::SendMessageTimeoutW(reply.channel, WM_COPYDATA,
+                    reinterpret_cast<WPARAM>(receiver), reinterpret_cast<LPARAM>(&data),
+                    SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 750, &result);
+                if (sent && reply.received && reply.ratio > 0) {
+                    std::lock_guard<std::mutex> lock(m_ratioMutex);
+                    // An old file's reply must not outlive Reset().
+                    if (m_ratioActive.load() && m_ratioEpoch.load() == epoch) {
+                        if (m_resultEpoch != epoch ||
+                            std::abs(m_pictureRatio - reply.ratio) > 0.025) {
+                            m_pictureRatio = reply.ratio;
+                            m_resultEpoch = epoch;
+                        }
+                    }
+                }
+            } else {
+                std::lock_guard<std::mutex> lock(m_ratioMutex);
+                if (m_ratioEpoch.load() == epoch) {
+                    m_pictureRatio = 0;
+                    m_resultEpoch = epoch;
+                }
+            }
+            reply.channel = nullptr;
+        }
+
+        // Dispatch sent/posted messages even between polls, including any
+        // reply which arrived after a timeout. Such stale replies are ignored.
+        const auto deadline = ::GetTickCount64() + 450;
+        while (!m_ratioStop.load()) {
+            const auto now = ::GetTickCount64();
+            if (now >= deadline) break;
+            const auto wait = ::MsgWaitForMultipleObjectsEx(1, &m_ratioWake,
+                static_cast<DWORD>(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (wait == WAIT_OBJECT_0 || wait == WAIT_TIMEOUT || wait == WAIT_FAILED) break;
+            MSG msg = {};
+            while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message != WM_QUIT) ::DispatchMessageW(&msg);
+            }
+        }
+    }
+    ::DestroyWindow(receiver);
+}
+
+void CCinemaOSD::StopRatioWorker()
+{
+    m_ratioStop.store(true);
+    if (m_ratioWake) ::SetEvent(m_ratioWake);
+    if (m_ratioThread.joinable()) m_ratioThread.join();
+    if (m_ratioWake) ::CloseHandle(m_ratioWake);
+    m_ratioWake = nullptr;
 }
 
 void CCinemaOSD::Hide()
@@ -179,6 +332,11 @@ void CCinemaOSD::Hide()
 
 void CCinemaOSD::Reset()
 {
+    // Invalidate pending measurements on stop, change of file or loss of
+    // the playback context. Reset never waits on the renderer.
+    if (m_ratioActive.exchange(false)) {
+        m_ratioEpoch.fetch_add(1);
+    }
     Hide();
     m_manual = m_list = m_pauseHidden = m_paused = m_mouseIn = false;
     m_mouseUntil = m_tipUntil = m_lastDraw = 0;

@@ -1,4 +1,4 @@
-# MPC-BE 1.9.4 x64 – CinemaOSD 0.2 (TEST)
+# MPC-BE 1.9.4 x64 – CinemaOSD 0.2 (TEST2)
 
 Version de test native basée sur le tag officiel MPC-BE 1.9.4.
 Aucun lanceur, compagnon .NET, AutoHotkey, port HTTP ou service externe requis.
@@ -21,9 +21,18 @@ CinemaOSD v0.2. L'heure de fin est calculée à vitesse 1x.
 
 La surimpression native est une fenêtre transparente appartenant au lecteur,
 sans focus ni capture globale des touches. Elle suit le rectangle destiné au
-rendu vidéo calculé dans MoveVideoWindow et limité au viewport. Elle ne modifie
-ni l'image source ni la configuration de FrankyRenderer. Les bandes noires
-encodées dans l'image ne peuvent pas être identifiées par ce rectangle seul.
+rendu vidéo calculé dans MoveVideoWindow et limité au viewport.
+
+**Correctif TEST2 :** lorsque FrankyRenderer est chargé, CinemaOSD interroge
+son canal de contrôle local (commande en lecture seule `status`) et utilise
+le ratio de l'image utile, bandes noires exclues, comme dans le compagnon
+CinemaOSD v0.2. La mesure est actualisée hors du thread d'interface et
+invalidée à la fermeture ou au changement de film. En attendant les premières
+mesures ou en l'absence de FrankyRenderer, le rectangle MPC-BE reste utilisé.
+La correction ne modifie ni l'image source ni la configuration du renderer.
+Elle suppose une image centrée et à proportions conservées dans le rectangle
+MPC-BE ; les zooms spécifiques et recadrages asymétriques du renderer ne sont
+pas déterminés par le ratio seul.
 
 ## Essai recommandé
 

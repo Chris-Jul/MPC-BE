@@ -7,6 +7,9 @@
 #include <vector>
 #include <string>
 #include <climits>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include "DSUtil/DSMPropertyBag.h"
 
 // Owned by CMainFrame; all calls are made on the player UI thread.
@@ -24,12 +27,27 @@ public:
               IDSMChapterBag* chapters, bool force = false);
     bool Key(UINT key, bool repeat, REFERENCE_TIME& seekTarget);
     void Reset();
+    // Refine MPC-BE geometry using FrankyRenderer's measured picture ratio.
+    void RefinePicture(CRect& picture);
 
 private:
     struct Chapter {
         REFERENCE_TIME start;
         std::wstring name;
     };
+
+    // The control channel can take hundreds of milliseconds. Poll from a
+    // worker with its own message-only reply window, never the player UI.
+    std::thread m_ratioThread;
+    HANDLE m_ratioWake = nullptr;
+    std::atomic<bool> m_ratioStop{false};
+    std::atomic<bool> m_ratioActive{false};
+    std::atomic<ULONGLONG> m_ratioEpoch{1};
+    std::mutex m_ratioMutex;
+    ULONGLONG m_resultEpoch = 0;
+    double m_pictureRatio = 0;
+    void RatioWorker();
+    void StopRatioWorker();
 
     HWND m_window = nullptr;
     HDC m_dc = nullptr;

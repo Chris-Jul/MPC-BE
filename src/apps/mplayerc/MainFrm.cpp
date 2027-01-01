@@ -1339,6 +1339,7 @@ bool CMainFrame::CinemaOSDContext(CRect& picture, CRect& viewport)
 	viewport = m_CinemaViewport;
 	m_pVideoWnd->ClientToScreen(&picture);
 	m_pVideoWnd->ClientToScreen(&viewport);
+	m_CinemaOSD.RefinePicture(picture);
 	return true;
 }
 

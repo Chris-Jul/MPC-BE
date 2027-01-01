@@ -518,6 +518,9 @@
     <ClInclude Include="CinemaOSD.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="CinemaOSDGeometry.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="DiskImage.h">
       <Filter>Header Files</Filter>
     </ClInclude>

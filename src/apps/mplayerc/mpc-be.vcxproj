@@ -261,6 +261,7 @@
     <ClInclude Include="OpenMediaData.h" />
     <ClInclude Include="OSD.h" />
     <ClInclude Include="CinemaOSD.h" />
+    <ClInclude Include="CinemaOSDGeometry.h" />
     <ClInclude Include="PlayerCaptureDialog.h" />
     <ClInclude Include="PlayerFlyBar.h" />
     <ClInclude Include="PlayerYouTube.h" />
