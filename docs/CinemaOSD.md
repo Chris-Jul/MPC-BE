@@ -1,4 +1,4 @@
-# MPC-BE 1.9.4 x64 – CinemaOSD 0.2 (TEST2)
+# MPC-BE 1.9.4 x64 – CinemaOSD 0.2 (TEST3)
 
 Version de test native basée sur le tag officiel MPC-BE 1.9.4.
 Aucun lanceur, compagnon .NET, AutoHotkey, port HTTP ou service externe requis.
@@ -34,6 +34,13 @@ Elle suppose une image centrée et à proportions conservées dans le rectangle
 MPC-BE ; les zooms spécifiques et recadrages asymétriques du renderer ne sont
 pas déterminés par le ratio seul.
 
+**Correctif TEST3 :** les notifications natives MPC-BE (audio, sous-titres,
+volume, lecture/pause, etc.) suivent également le rectangle visible de la
+vidéo avec FrankyRenderer en plein écran standard ou en mode fenêtré. Les
+notifications GDI conservent leurs couleurs et leur durée habituelles.
+Le rectangle vidéo MPC-BE sert de repli quand la mesure du renderer est
+indisponible. Les chemins exclusifs Bitmap et madVR ne sont pas modifiés.
+
 ## Essai recommandé
 
 1. Décompresser dans un nouveau dossier, séparé du MPC-BE habituel. Fermer
@@ -45,6 +52,8 @@ pas déterminés par le ratio seul.
 4. Vérifier la barre et les deux horloges **dans l'image** et non dans les
    bandes noires. Appuyer sur F9 : liste à gauche, sélection orange. Choisir
    « Éclaircie », valider par Entrée : environ 30 secondes.
+   Changer de piste audio et de sous-titres : la notification doit apparaître
+   à l'intérieur du bord supérieur de l'image, hors bandes noires.
 5. Ouvrir la mire 16:9 (12 chapitres) ; tester les flèches et Page Haut/Bas,
    les changements de taille, 1080p et 2160p, la pause et Échap.
 6. Tester un film HDR/Dolby Vision, les sous-titres, le changement de fichier,

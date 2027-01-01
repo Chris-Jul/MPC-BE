@@ -177,7 +177,13 @@ public:
 	bool OnLButtonDown(UINT nFlags, CPoint point);
 	bool OnLButtonUp(UINT nFlags, CPoint point);
 
-	void SetWndRect(const CRect& rc) { m_MainWndRect = rc; };
+	bool SetWndRect(const CRect& rc) {
+		if (m_MainWndRect == rc) {
+			return false;
+		}
+		m_MainWndRect = rc;
+		return true;
+	}
 
 	OSD_TYPE GetOSDType() { return m_OSDType; };
 

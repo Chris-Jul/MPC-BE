@@ -906,7 +906,8 @@ void COSD::DrawWnd()
 		return;
 	}
 
-	if (!IsWindowVisible() || !m_pWnd || m_OSDType != OSD_TYPE_GDI || m_strMessage.IsEmpty()) {
+	if (!IsWindowVisible() || !m_pWnd || m_OSDType != OSD_TYPE_GDI || m_strMessage.IsEmpty()
+			|| m_MainWndRect.Width() <= 20 || m_MainWndRect.Height() <= 20) {
 		return;
 	}
 
@@ -980,8 +981,12 @@ void COSD::DrawWnd()
 
 	CRect wr(m_MainWndRect.left + 10 + rectMessages.left, m_MainWndRect.top + 10, rectMessages.Width() - rectMessages.left, rectMessages.Height());
 	if (SysVersion::IsWin8orLater()) {
-		wr.left	-= m_MainWndRect.left;
-		wr.top	-= m_MainWndRect.top;
+		// The message anchor is in screen coordinates, but the child
+		// OSD window is positioned relative to its actual parent.
+		CPoint origin(wr.left, wr.top);
+		m_pWnd->ScreenToClient(&origin);
+		wr.left = origin.x;
+		wr.top = origin.y;
 	}
 	SetWindowPos(nullptr, wr.left, wr.top, wr.right, wr.bottom, m_nDEFFLAGS | SWP_NOZORDER);
 

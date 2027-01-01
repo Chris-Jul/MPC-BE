@@ -1929,10 +1929,26 @@ bool CMainFrame::OSDBarSetPos()
 	int pos = (m_wndFlyBar && m_wndFlyBar.IsWindowVisible()) ? (m_wndFlyBar.iw * 9 + 20) : 0;
 
 	CRect MainWndRect;
-	m_wndView.GetWindowRect(&MainWndRect);
+	m_wndView.GetClientRect(&MainWndRect);
+	m_wndView.ClientToScreen(&MainWndRect);
 	MainWndRect.right -= pos;
-	m_OSD.SetWndRect(MainWndRect);
-	if (m_OSD.IsWindowVisible()) {
+
+	// Use the visible video destination, including FrankyRenderer's measured
+	// picture ratio when available, instead of anchoring messages to the view.
+	if (m_eMediaLoadState == MLS_LOADED && !m_bAudioOnly
+			&& m_pVideoWnd == &m_wndView && !m_CinemaVideoRect.IsRectEmpty()) {
+		CRect picture, viewport;
+		if (!CinemaOSDContext(picture, viewport)) {
+			picture = m_CinemaVideoRect;
+			m_wndView.ClientToScreen(&picture);
+		}
+		CRect visible;
+		if (visible.IntersectRect(&MainWndRect, &picture)
+				&& visible.Width() > 20 && visible.Height() > 20) {
+			MainWndRect = visible;
+		}
+	}
+	if (m_OSD.SetWndRect(MainWndRect) && m_OSD.IsWindowVisible()) {
 		::PostMessageW(m_OSD.m_hWnd, WM_OSD_DRAW, WPARAM(0), LPARAM(0));
 	}
 
@@ -2584,6 +2600,8 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
 {
 	if (nIDEvent == TIMER_CINEMAOSD) {
 		CinemaOSDTick();
+		// Refresh the native notification anchor as the measured ratio changes.
+		OSDBarSetPos();
 		return;
 	}
 	CAppSettings& s = AfxGetAppSettings();
@@ -11763,6 +11781,7 @@ void CMainFrame::MoveVideoWindow(bool bShowStats/* = false*/, bool bForcedSetVid
 		m_CinemaViewport.SetRectEmpty();
 		m_wndView.SetVideoRect();
 	}
+	OSDBarSetPos();
 }
 
 void CMainFrame::SetPreviewVideoPosition()
