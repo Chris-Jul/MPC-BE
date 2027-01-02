@@ -224,6 +224,8 @@ void CAppSettings::CreateCommands()
 	addcmd(ID_PLAY_PAUSE,				IDS_AG_PAUSE,				0, 0, APPCOMMAND_MEDIA_PAUSE);
 	addcmd(ID_PLAY_STOP,				IDS_AG_STOP,				VK_OEM_PERIOD, 0, APPCOMMAND_MEDIA_STOP);
 
+	addcmd(CinemaToggleId, 0, VK_RETURN, 0);
+	addcmd(CinemaChaptersId, 0, VK_F9, 0);
 	addcmd(ID_MENU_SUBTITLELANG,		IDS_AG_MENU_SUBTITLELANG,	'S', FALT);
 	addcmd(ID_MENU_AUDIOLANG,			IDS_AG_MENU_AUDIOLANG,		'A', FALT);
 	addcmd(ID_MENU_JUMPTO,				IDS_AG_MENU_JUMPTO,			'G', FALT);
@@ -676,6 +678,7 @@ void CAppSettings::ResetSettings()
 	bDarkTitle = true;
 	bDarkDialogs = false;
 
+	cinema = CinemaSettings{};
 	ShowOSD.Enable = 1;
 	bOSDRemainingTime = false;
 	bOSDLocalTime = false;
@@ -1274,6 +1277,7 @@ void CAppSettings::LoadSettings(bool bForce/* = false*/)
 
 	// OSD
 	profile.ReadUInt(IDS_R_OSD, IDS_RS_SHOWOSD, ShowOSD.value);
+	cinema.Transfer(profile, false);
 	profile.ReadInt(IDS_R_OSD, IDS_RS_OSD_SIZE, nOSDSize, 8, 40);
 	profile.ReadString(IDS_R_OSD, IDS_RS_OSD_FONT, strOSDFont);
 	profile.ReadBool(IDS_R_OSD, IDS_RS_OSD_FONTSHADOW, bOSDFontShadow);
@@ -1903,6 +1907,7 @@ void CAppSettings::SaveSettings()
 
 	// OSD
 	profile.WriteUInt(IDS_R_OSD, IDS_RS_SHOWOSD, ShowOSD.value);
+	cinema.Transfer(profile, true);
 	profile.WriteInt(IDS_R_OSD, IDS_RS_OSD_SIZE, nOSDSize);
 	profile.WriteString(IDS_R_OSD, IDS_RS_OSD_FONT, strOSDFont);
 	profile.WriteBool(IDS_R_OSD, IDS_RS_OSD_FONTSHADOW, bOSDFontShadow);

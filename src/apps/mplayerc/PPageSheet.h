@@ -44,6 +44,7 @@
 #include "PPageSubRend.h"
 #include "PPageInterface.h"
 #include "PPageOSD.h"
+#include "PPageCinema.h"
 #include "PPageWindowSize.h"
 #include "PPageMisc.h"
 #include "PPageCapture.h"
@@ -80,6 +81,7 @@ private:
 	CPPageLogo            m_logo;
 	CPPageInterface       m_interface;
 	CPPageOSD             m_osd;
+	CPPageCinema          m_cinema;
 	CPPageWindowSize      m_windowsize;
 	CPPageWebServer       m_webserver;
 	CPPagePlayback        m_playback;

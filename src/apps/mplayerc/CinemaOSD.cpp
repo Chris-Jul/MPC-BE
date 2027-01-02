@@ -16,7 +16,7 @@
 namespace {
 using namespace Gdiplus;
 constexpr REFERENCE_TIME TicksPerSecond = 10000000;
-const Color Gold(255, 255, 178, 65), Blue(255, 19, 163, 223);
+const Color Blue(255, 19, 163, 223);
 const Color Pale(255, 236, 239, 244), Shade(195, 0, 0, 0);
 const Color Grey(194, 130, 142, 155);
 
@@ -97,7 +97,7 @@ void RectStroke(Graphics& g, Color color, REAL x, REAL y, REAL w, REAL h,
 
 // Use outlined glyphs like the reference WPF panel, with a single-line fit.
 void PutText(Graphics& g, std::wstring text, REAL x, REAL cy, REAL size,
-             REAL maxWidth, bool center, bool bold, Color color)
+             REAL maxWidth, bool center, bool bold, Color color, REAL outline)
 {
     if (text.empty() || maxWidth < 1 || size <= 0) return;
     if (text.size() > 240) {
@@ -121,7 +121,7 @@ void PutText(Graphics& g, std::wstring text, REAL x, REAL cy, REAL size,
         path.GetBounds(&bounds);
     };
     build(text, size);
-    const REAL outlineWidth = (std::max)(1.3f, size * 0.122f);
+    const REAL outlineWidth = outline * (std::max)(1.3f, size * 0.122f);
     const REAL available = (std::max)(1.0f, maxWidth - outlineWidth);
     REAL fitted = size;
     if (bounds.Width > available) {
@@ -143,7 +143,7 @@ void PutText(Graphics& g, std::wstring text, REAL x, REAL cy, REAL size,
     Pen shadow(Shade, outlineWidth);
     shadow.SetLineJoin(LineJoinRound);
     SolidBrush ink(color);
-    g.DrawPath(&shadow, &path);
+    if (outlineWidth > 0) g.DrawPath(&shadow, &path);
     g.FillPath(&ink, &path);
 }
 
@@ -171,10 +171,10 @@ REAL TrackTextWidth(const std::wstring& value, REAL size, bool bold)
 }
 
 void Pair(Graphics& g, const wchar_t* label, const std::wstring& value,
-          REAL x, REAL y, REAL u, REAL width)
+          REAL x, REAL y, REAL u, REAL width, Color accent, REAL outline)
 {
-    PutText(g, label, x, y - 31*u, 19*u, width, true, false, Gold);
-    PutText(g, value, x, y, 30*u, width, true, true, Gold);
+    PutText(g, label, x, y - 31*u, 19*u, width, true, false, accent, outline);
+    PutText(g, value, x, y, 30*u, width, true, true, accent, outline);
 }
 
 LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -346,11 +346,53 @@ void CCinemaOSD::StopRatioWorker()
     m_ratioWake = nullptr;
 }
 
+void CALLBACK CCinemaOSD::FadeTimer(HWND wnd, UINT, UINT_PTR id, DWORD)
+{
+    auto self = reinterpret_cast<CCinemaOSD*>(::GetWindowLongPtrW(wnd,GWLP_USERDATA));
+    if (!self || !self->m_visible || !self->m_dc) {
+        ::KillTimer(wnd,id);
+        return;
+    }
+    auto& alpha = self->m_alpha;
+    const auto target = self->m_target;
+    alpha = static_cast<BYTE>(alpha + std::clamp(int(target)-int(alpha),-32,32));
+    if (alpha == target) ::KillTimer(wnd,id);
+    if (!alpha) {
+        self->Hide();
+        return;
+    }
+    POINT origin = {};
+    SIZE size = {self->m_width,self->m_height};
+    BLENDFUNCTION blend = {AC_SRC_OVER,0,alpha,AC_SRC_ALPHA};
+    ::UpdateLayeredWindow(wnd,nullptr,nullptr,&size,self->m_dc,&origin,0,&blend,ULW_ALPHA);
+}
+
+void CCinemaOSD::FadeTo(BYTE target)
+{
+    if (!m_visible || !m_window) return;
+    if (!m_style.fade || m_preview) {
+        if (!target) Hide();
+        return;
+    }
+    if (m_target == target && m_alpha == target) return;
+    m_target = target;
+    if (!::SetTimer(m_window,1,16,FadeTimer)) {
+        if (!target) Hide();
+        else {
+            m_alpha = 255;
+            FadeTimer(m_window, WM_TIMER,1,0);
+        }
+    }
+}
+
 void CCinemaOSD::Hide()
 {
-    if (m_window && ::IsWindow(m_window) && m_visible)
-        ::ShowWindow(m_window, SW_HIDE);
+    if (m_window && ::IsWindow(m_window)) {
+        ::KillTimer(m_window,1);
+        if (m_visible) ::ShowWindow(m_window, SW_HIDE);
+    }
     m_visible = false;
+    m_alpha = m_target = 255;
 }
 
 void CCinemaOSD::Reset()
@@ -363,6 +405,10 @@ void CCinemaOSD::Reset()
     Hide();
     m_manual = m_list = m_pauseHidden = m_paused = m_mouseIn = false;
     m_mouseUntil = m_tipUntil = m_lastDraw = 0;
+    m_manualUntil = m_pauseUntil = 0;
+    m_chosenCommand = 0;
+    m_chosenLabel.clear();
+    m_preview = 0;
     m_mouse = { LONG_MIN, LONG_MIN };
     m_chapters.clear();
     CloseTracks();
@@ -380,7 +426,7 @@ void CCinemaOSD::Dismiss()
     m_mouseUntil = m_tipUntil = 0;
     m_tip.clear();
     m_dirty = true;
-    Hide();
+    FadeTo(0);
 }
 
 void CCinemaOSD::FreeSurface()
@@ -445,6 +491,7 @@ bool CCinemaOSD::EnsureWindow(HWND owner)
     m_window = ::CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT |
         WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, className, L"CinemaOSD",
         WS_POPUP, 0, 0, 0, 0, owner, nullptr, instance, nullptr);
+    if (m_window) ::SetWindowLongPtrW(m_window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
     return m_window != nullptr;
 }
 
@@ -485,7 +532,9 @@ void CCinemaOSD::ReadChapters(IDSMChapterBag* chapters)
 
 bool CCinemaOSD::WantsDisplay(ULONGLONG now) const
 {
-    return m_manual || m_list || TracksOpen() || (m_paused && !m_pauseHidden) ||
+    return m_preview || (m_manual && (!m_manualUntil || now < m_manualUntil)) ||
+        m_list || TracksOpen() || (m_style.pause && m_paused && !m_pauseHidden &&
+        (!m_pauseUntil || now < m_pauseUntil)) ||
         now < m_mouseUntil || now < m_tipUntil;
 }
 
@@ -510,7 +559,7 @@ bool CCinemaOSD::OpenTracks(const std::wstring& title, std::vector<TrackChoice> 
     CloseTracks();
     m_trackTitle = title;
     for (auto& choice : choices)
-        choice.name = CinemaOSDGeometry::CompactTrackLabel(Normalize(choice.name));
+        choice.name = CinemaOSDGeometry::TrackLabel(Normalize(choice.name), title == L"PISTES AUDIO", m_style);
     m_tracks.swap(choices);
     for (int i = 0; i < static_cast<int>(m_tracks.size()); ++i) {
         if (m_tracks[i].active) {
@@ -546,8 +595,7 @@ bool CCinemaOSD::TrackMouse(UINT message, POINT point, UINT& command)
         m_trackMouseDown = false;
         if (hit >= 0 && hit == m_trackPressed &&
                 hit < static_cast<int>(m_tracks.size())) {
-            command = m_tracks[hit].command;
-            Dismiss();
+            ValidateTrack(hit, command);
         } else if (!m_trackPanel.PtInRect(point)) {
             Dismiss();
         }
@@ -557,101 +605,108 @@ bool CCinemaOSD::TrackMouse(UINT message, POINT point, UINT& command)
     return false;
 }
 
-bool CCinemaOSD::Key(UINT key, bool repeat, REFERENCE_TIME& seekTarget, UINT& command)
+void CCinemaOSD::ValidateTrack(int index, UINT& command)
 {
-    seekTarget = -1;
-    command = 0;
+    m_chosenLabel = m_tracks[index].name;
+    command = m_chosenCommand = m_tracks[index].command;
+    if (m_style.close) Dismiss();
+    else {
+        for (auto& item : m_tracks) item.active = item.command == command;
+        m_trackSelected = index;
+        m_dirty = true;
+    }
+}
+
+std::wstring CCinemaOSD::TrackName(UINT command) const
+{
+    return command == m_chosenCommand ? m_chosenLabel : std::wstring{};
+}
+
+void CCinemaOSD::Toggle(bool chapters)
+{
     const auto now = ::GetTickCount64();
-    if (TracksOpen()) {
-        if (key == VK_RETURN || key == VK_ESCAPE) {
-            if (!repeat) {
-                if (key == VK_RETURN) command = m_tracks[m_trackSelected].command;
-                Dismiss();
-            }
-            return true;
-        }
-        if (key == VK_UP || key == VK_DOWN || key == VK_PRIOR || key == VK_NEXT) {
-            const int delta = key == VK_UP ? -1 : key == VK_DOWN ? 1 :
-                              key == VK_PRIOR ? -8 : 8;
-            m_trackSelected = std::clamp(m_trackSelected + delta, 0,
-                                         static_cast<int>(m_tracks.size()) - 1);
-            m_dirty = true;
-            return true;
-        }
-        if (key == VK_F9) {
-            if (repeat) return true;
-            CloseTracks();
-        } else {
-            return false;
-        }
-    }
-    if (key == VK_RETURN || key == VK_F9) {
-        if (repeat) return true;
-    } else if (key == VK_ESCAPE) {
-        if (!WantsDisplay(now)) return false;
-        if (repeat) return true;
-        Dismiss();
-        return true;
-    } else if (!(m_list && (key == VK_UP || key == VK_DOWN ||
-                            key == VK_PRIOR || key == VK_NEXT))) {
-        return false;
-    }
-    if (key == VK_RETURN) {
-        if (m_list && !m_chapters.empty()) {
-            seekTarget = m_chapters[m_selected].start;
-            Dismiss();
-        } else if (WantsDisplay(now)) {
-            Dismiss();
-        } else {
-            m_manual = true;
-            m_pauseHidden = false;
-        }
-    } else if (key == VK_F9) {
-        if (m_list) Dismiss();
-        else if (m_chapters.empty()) {
+    if (chapters) {
+        if (m_list) { Dismiss(); return; }
+        CloseTracks();
+        m_manual = false;
+        m_mouseUntil = 0;
+        if (m_chapters.empty()) {
             m_tip = L"Aucun chapitre int\u00e9gr\u00e9";
             m_tipUntil = now + 2000;
         } else {
             m_list = true;
-            m_selected = (std::max)(0, Current());
+            m_selected = (std::max)(0,Current());
             m_tip.clear();
             m_tipUntil = 0;
         }
+    } else if (WantsDisplay(now)) {
+        Dismiss();
     } else {
-        int delta = key == VK_UP ? -1 : key == VK_DOWN ? 1 :
-                    key == VK_PRIOR ? -8 : 8;
-        m_selected = std::clamp(m_selected + delta, 0,
-                               static_cast<int>(m_chapters.size()) - 1);
+        m_manual = true;
+        m_manualUntil = m_style.seconds ? now + 1000ULL*m_style.seconds : 0;
     }
+    m_dirty = true;
+}
+
+bool CCinemaOSD::Key(UINT key, bool repeat, REFERENCE_TIME& seekTarget, UINT& command)
+{
+    seekTarget = -1;
+    command = 0;
+    if (m_preview) return false;
+    if (key == VK_ESCAPE && WantsDisplay(::GetTickCount64())) {
+        if (!repeat) Dismiss();
+        return true;
+    }
+    if (!ListOpen()) return false;
+    if (key == VK_RETURN) {
+        if (!repeat) {
+            if (TracksOpen()) ValidateTrack(m_trackSelected,command);
+            else if (!m_chapters.empty()) {
+                seekTarget = m_chapters[m_selected].start;
+                Dismiss();
+            }
+        }
+        return true;
+    }
+    if (key != VK_UP && key != VK_DOWN && key != VK_PRIOR && key != VK_NEXT) return false;
+    const int step = TracksOpen() && m_style.rows ? (std::min)(8,m_style.rows) : 8;
+    const int delta = key == VK_UP ? -1 : key == VK_DOWN ? 1 :
+                      key == VK_PRIOR ? -step : step;
+    auto& selected = TracksOpen() ? m_trackSelected : m_selected;
+    const int count = static_cast<int>(TracksOpen() ? m_tracks.size() : m_chapters.size());
+    if (count) selected = std::clamp(selected+delta,0,count-1);
     m_dirty = true;
     return true;
 }
 
 void CCinemaOSD::Tick(HWND owner, const CRect& picture, const CRect& viewport,
                       bool paused, REFERENCE_TIME position, REFERENCE_TIME duration,
-                      IDSMChapterBag* chapters, bool force)
+                      IDSMChapterBag* chapters, const CinemaStyle& style, int preview, bool force)
 {
     if (picture.Width() < 120 || picture.Height() < 80) {
         Reset();
         return;
     }
     const auto now = ::GetTickCount64();
+    m_style = style;
+    m_preview = preview;
     m_position = position;
     m_duration = duration;
     if (m_paused != paused) {
         m_paused = paused;
+        m_pauseUntil = paused && style.seconds ? now+1000ULL*style.seconds : 0;
         m_pauseHidden = false;
         m_dirty = true;
     }
     POINT mouse = {};
-    if (::GetCursorPos(&mouse)) {
+    if (style.mouse && !preview && ::GetCursorPos(&mouse)) {
         const bool inside = viewport.PtInRect(mouse) != FALSE;
         const bool edge = inside && (mouse.y >= viewport.bottom - 12 ||
             (mouse.x >= picture.left && mouse.x < picture.right &&
              std::abs(mouse.y - picture.bottom) < 14));
         if (edge && (!m_mouseIn || mouse.x != m_mouse.x || mouse.y != m_mouse.y) &&
             !m_list && !TracksOpen()) {
-            m_mouseUntil = now + 4000;
+            m_mouseUntil = now + 1000ULL*(style.seconds ? style.seconds : 4);
             m_dirty = true;
         }
         m_mouse = mouse;
@@ -666,6 +721,22 @@ void CCinemaOSD::Tick(HWND owner, const CRect& picture, const CRect& viewport,
             now - m_lastDraw >= 440) {
             // MPC-BE has already assembled its chapter bag from the active splitter.
             ReadChapters(chapters);
+            if (preview) {
+                m_list = preview == 2;
+                if (m_list && m_chapters.empty()) {
+                    m_chapters = {{0,L"Introduction"},{m_duration/3,L"Chapitre 2"},
+                                  {2*m_duration/3,L"Chapitre 3"}};
+                }
+                if (preview == 3 || preview == 4) {
+                    CloseTracks();
+                    if (preview == 3) OpenTracks(L"PISTES AUDIO",{
+                        {0,L"English, English (Audio 1) [Default] (Dolby Digital Plus + Atmos, 48.0 kHz, 5.1 chn, 576 kbit/s)",true},
+                        {0,L"French, French (Audio 2) (Dolby Digital Plus, 48.0 kHz, 5.1 chn, 640 kbit/s)",false}});
+                    else OpenTracks(L"SOUS-TITRES",{{0,L"D\u00e9sactiv\u00e9s",false},
+                        {0,L"French, French [Default, Forced]",true},{0,L"French, French Forced",false},
+                        {0,L"English, English",false},{0,L"English, English Forced",false}});
+                }
+            }
             if (WantsDisplay(now)) {
                 Draw(owner, picture);
                 m_lastDraw = now;
@@ -675,7 +746,7 @@ void CCinemaOSD::Tick(HWND owner, const CRect& picture, const CRect& viewport,
             }
         }
     }
-    if (!WantsDisplay(now)) Hide();
+    if (!WantsDisplay(now) && m_visible && m_target != 0) FadeTo(0);
 }
 
 void CCinemaOSD::Draw(HWND owner, const CRect& picture)
@@ -687,7 +758,13 @@ void CCinemaOSD::Draw(HWND owner, const CRect& picture)
         return;
     }
     const REAL w = static_cast<REAL>(width), h = static_cast<REAL>(height);
-    const REAL u = (std::min)(w / 1920.0f, h / 770.0f);
+    const auto& style = m_style;
+    const auto metrics = CinemaOSDGeometry::Measure(w,h,style);
+    const REAL u = metrics.u, outline = style.outline/100.f;
+    const Color accent(255,GetRValue(style.accent),GetGValue(style.accent),GetBValue(style.accent));
+    const auto alpha = static_cast<BYTE>((style.opacity*255+50)/100);
+    const Color selection(228,static_cast<BYTE>(GetRValue(style.accent)*.67f),
+        static_cast<BYTE>(GetGValue(style.accent)*.52f),static_cast<BYTE>(GetBValue(style.accent)*.35f));
     const int current = Current();
     {
         Bitmap bitmap(width, height, width * 4, PixelFormat32bppPARGB,
@@ -701,72 +778,82 @@ void CCinemaOSD::Draw(HWND owner, const CRect& picture)
         g.SetPixelOffsetMode(PixelOffsetModeHalf);
         g.Clear(Color(0, 0, 0, 0));
         if (m_list && !m_chapters.empty()) {
-            const REAL line = 59*u;
+            const REAL unit = u*style.chapters/100.f;
+            const REAL line = 59*unit;
             const int count = (std::min)(static_cast<int>(m_chapters.size()),
-                                         (std::max)(1, static_cast<int>(h*0.86f/line)));
+                                         (std::max)(1, static_cast<int>((h-2*style.vertical*u)/line)));
             const int first = std::clamp(m_selected-count/2, 0,
                                       static_cast<int>(m_chapters.size())-count);
             const REAL top = (h-line*count)/2;
             LinearGradientBrush gradient(PointF(0, 0), PointF(w*.58f, 0),
-                                         Color(162, 0, 0, 0), Color(0, 0, 0, 0));
+                                         Color(static_cast<BYTE>(alpha*0.7f), 0, 0, 0), Color(0, 0, 0, 0));
             g.FillRectangle(&gradient, 0.0f, 0.0f, w*.58f, h);
             for (int j = 0; j < count; ++j) {
                 const int i = first + j;
                 const REAL y = top + line*(j+.5f);
                 if (i == current && i != m_selected) {
-                    SolidBrush dot(Gold);
+                    SolidBrush dot(accent);
                     Pen pen(Shade, u);
-                    g.FillEllipse(&dot, w*.018f-4*u, y-4*u, 8*u, 8*u);
-                    g.DrawEllipse(&pen, w*.018f-4*u, y-4*u, 8*u, 8*u);
+                    g.FillEllipse(&dot, metrics.side-4*unit, y-4*unit, 8*unit, 8*unit);
+                    g.DrawEllipse(&pen, metrics.side-4*unit, y-4*unit, 8*unit, 8*unit);
                 }
-                PutText(g, ChapterLabel(m_chapters[i].name, i), w*.029f, y,
-                        29*u, w*.66f, false, i == m_selected,
-                        i == m_selected ? Gold : Pale);
+                PutText(g, ChapterLabel(m_chapters[i].name, i), metrics.side+14*unit, y,
+                        29*unit, w*.66f, false, i == m_selected,
+                        i == m_selected ? accent : Pale, outline);
             }
         } else {
-            const REAL x = w*.023f, right = w-x, y = h-40*u, baseY = y-44*u;
+            const REAL x = metrics.side, right = w-x, y = metrics.barY, baseY = metrics.timeY;
+            const REAL t = metrics.timeUnit, bar = metrics.barUnit;
             LinearGradientBrush gradient(PointF(0, h-165*u), PointF(0, h),
                                          Color(0, 0, 0, 0), Color(144, 0, 0, 0));
             g.FillRectangle(&gradient, 0.0f, h-165*u, w, 165*u);
             const time_t now = time(nullptr);
             const REFERENCE_TIME left = m_duration > 0 && m_position >= 0
                 ? (std::max)(REFERENCE_TIME(0), m_duration-m_position) : -1;
-            Pair(g, L"Heure actuelle", ClockText(now), right-258*u,79*u,u,165*u);
+            const REAL clockY = style.vertical*u+39*t;
+            if (style.clock)
+                Pair(g,L"Heure actuelle",ClockText(now),right-(style.end ? 258.f : 83.f)*t,
+                     clockY,t,165*t,accent,outline);
             const auto deadline = left >= 0 && left / TicksPerSecond < 315360000
                 ? ClockText(now + static_cast<time_t>(left/TicksPerSecond))
                 : L"\u2212\u2212:\u2212\u2212";
-            Pair(g, L"Fin pr\u00e9vue", deadline, right-77*u,79*u,u,150*u);
-            const REAL cw = 218*u;
-            Pair(g,L"Temps \u00e9coul\u00e9",TimeText(m_position),right-cw*2.5f,baseY,u,cw*.83f);
-            Pair(g,L"Dur\u00e9e totale",TimeText(m_duration),right-cw*1.5f,baseY,u,cw*.83f);
-            Pair(g,L"Temps restant",(left>=0?std::wstring(L"\u2212"):L"")+TimeText(left),
-                 right-cw*.5f,baseY,u,cw*.92f);
-            for (int j=1; j<=2; ++j)
-                PutText(g,L"/",right-cw*j,baseY,30*u,25*u,true,true,Gold);
-            if (current>=0)
+            if (style.end)
+                Pair(g,L"Fin pr\u00e9vue",deadline,right-77*t,clockY,t,150*t,accent,outline);
+            const REAL cw = 218*t;
+            int slots = 0;
+            auto timing = [&](LPCWSTR label, const std::wstring& value) {
+                if (slots) PutText(g,L"/",right-cw*slots,baseY,30*t,25*t,true,true,accent,outline);
+                Pair(g,label,value,right-cw*(slots+.5f),baseY,t,cw*(slots ? .83f : .92f),accent,outline);
+                ++slots;
+            };
+            if (style.remaining) timing(L"Temps restant",
+                (left>=0?std::wstring(L"\u2212"):L"")+TimeText(left));
+            if (style.duration) timing(L"Dur\u00e9e totale",TimeText(m_duration));
+            if (style.elapsed) timing(L"Temps \u00e9coul\u00e9",TimeText(m_position));
+            if (style.chapter && current>=0)
                 PutText(g,ChapterLabel(m_chapters[current].name,current),x,baseY,
-                        31*u,right-x-cw*3-35*u,false,true,Gold);
+                        31*t,right-x-cw*slots-35*u,false,true,accent,outline);
             const REAL full = right-x;
-            RectStroke(g,Grey,x,y-3*u,full,6*u,u);
+            RectStroke(g,Grey,x,y-3*bar,full,6*bar,bar);
             if (m_duration>0 && m_position>=0) {
                 const REAL played = full*static_cast<REAL>(std::clamp(
                     static_cast<double>(m_position)/m_duration, 0.0, 1.0));
-                Fill(g,Blue,x,y-3*u,played,6*u);
-                for (const auto& ch : m_chapters) {
+                Fill(g,Blue,x,y-3*bar,played,6*bar);
+                if (style.markers) for (const auto& ch : m_chapters) {
                     if (ch.start > m_duration) break;
                     const REAL at=x+full*static_cast<REAL>(static_cast<double>(ch.start)/m_duration);
-                    RectStroke(g,Pale,at-1.5f*u,y-9*u,3*u,18*u,u);
+                    RectStroke(g,Pale,at-1.5f*bar,y-9*bar,3*bar,18*bar,bar);
                 }
                 // Rounded orange cursor, 10 x 26 reference units.
-                const REAL cx=x+played-5*u, cy=y-13*u, d=4*u;
+                const REAL cx=x+played-5*bar, cy=y-13*bar, d=4*bar;
                 GraphicsPath cursor;
                 cursor.AddArc(cx,cy,d,d,180,90);
-                cursor.AddArc(cx+10*u-d,cy,d,d,270,90);
-                cursor.AddArc(cx+10*u-d,cy+26*u-d,d,d,0,90);
-                cursor.AddArc(cx,cy+26*u-d,d,d,90,90);
+                cursor.AddArc(cx+10*bar-d,cy,d,d,270,90);
+                cursor.AddArc(cx+10*bar-d,cy+26*bar-d,d,d,0,90);
+                cursor.AddArc(cx,cy+26*bar-d,d,d,90,90);
                 cursor.CloseFigure();
-                SolidBrush brush(Gold);
-                Pen pen(Shade,2*u);
+                SolidBrush brush(accent);
+                Pen pen(Shade,2*bar);
                 g.FillPath(&brush,&cursor);
                 g.DrawPath(&pen,&cursor);
             }
@@ -774,26 +861,28 @@ void CCinemaOSD::Draw(HWND owner, const CRect& picture)
         m_trackHits.clear();
         m_trackPanel.SetRectEmpty();
         if (TracksOpen()) {
-            const REAL rowFont = 25.6f*u, smallFont = 18.4f*u;
+            const bool subs = m_trackTitle == L"SOUS-TITRES";
+            const REAL unit = CinemaOSDGeometry::LayoutTracks(width,height,1,0,0,style,subs).scale;
+            const REAL rowFont = 25.6f*unit, smallFont = 18.4f*unit;
             const std::wstring hint = L"\u2191 \u2193   Entr\u00e9e   \u00c9chap";
             const auto total = std::to_wstring(m_tracks.size());
             const auto maxCount = total + L"\u2013" + total + L" / " + total;
             const REAL hintWidth = TrackTextWidth(hint, smallFont, false);
             const REAL countWidth = TrackTextWidth(maxCount, smallFont, false);
-            REAL desiredWidth = (std::max)(TrackTextWidth(m_trackTitle, rowFont, true)+32*u,
-                hintWidth + countWidth + 46*u);
+            REAL desiredWidth = (std::max)(TrackTextWidth(m_trackTitle, rowFont, true)+32*unit,
+                hintWidth + countWidth + 46*unit);
             for (const auto& item : m_tracks) {
-                desiredWidth = (std::max)(desiredWidth, 60*u +
+                desiredWidth = (std::max)(desiredWidth, 60*unit +
                     (std::max)(TrackTextWidth(item.name, rowFont, false),
                                TrackTextWidth(item.name, rowFont, true)));
             }
             const auto p = CinemaOSDGeometry::LayoutTracks(
-                width, height, static_cast<int>(m_tracks.size()), m_trackSelected, desiredWidth);
+                width, height, static_cast<int>(m_tracks.size()), m_trackSelected, desiredWidth, style, subs);
             const REAL right = p.x + p.width, bottom = p.y + p.height;
-            Fill(g, Color(221, 12, 14, 17), p.x, p.y, p.width, p.height);
-            Fill(g, Gold, p.x, p.y, p.width, 2*u);
-            PutText(g, m_trackTitle, p.x+15*u, p.y+p.header*.5f, rowFont,
-                    p.width-30*u, false, true, Gold);
+            Fill(g, Color(alpha, 12, 14, 17), p.x, p.y, p.width, p.height);
+            Fill(g, accent, p.x, p.y, p.width, 2*unit);
+            PutText(g, m_trackTitle, p.x+15*unit, p.y+p.header*.5f, rowFont,
+                    p.width-30*unit, false, true, accent, outline);
             m_trackPanel.SetRect(picture.left + static_cast<int>(p.x),
                 picture.top + static_cast<int>(p.y),
                 picture.left + static_cast<int>(std::ceil(right)),
@@ -804,38 +893,41 @@ void CCinemaOSD::Draw(HWND owner, const CRect& picture)
                 const bool selected = i == m_trackSelected;
                 const auto& item = m_tracks[i];
                 if (selected) {
-                    Fill(g, Color(228, 172, 91, 13), p.x+6*u, rowTop+2*u,
-                         p.width-12*u, p.row-4*u);
+                    Fill(g, selection, p.x+6*unit, rowTop+2*unit,
+                         p.width-12*unit, p.row-4*unit);
                 }
                 if (item.active) {
                     // A fixed mark column distinguishes the active stream
                     // from the orange keyboard selection.
-                    Pen check(Gold, 3*u);
+                    Pen check(accent, 3*unit);
                     check.SetLineJoin(LineJoinRound);
-                    g.DrawLine(&check, p.x+15*u, cy, p.x+21*u, cy+5*u);
-                    g.DrawLine(&check, p.x+21*u, cy+5*u, p.x+32*u, cy-6*u);
+                    g.DrawLine(&check, p.x+15*unit, cy, p.x+21*unit, cy+5*unit);
+                    g.DrawLine(&check, p.x+21*unit, cy+5*unit, p.x+32*unit, cy-6*unit);
                 }
-                PutText(g, item.name, p.x+43*u, cy, rowFont,
-                        p.width-60*u, false, selected, Pale);
+                PutText(g, item.name, p.x+43*unit, cy, rowFont,
+                        p.width-60*unit, false, selected, Pale, outline);
                 m_trackHits.push_back({CRect(
                     m_trackPanel.left, picture.top+static_cast<int>(rowTop),
                     m_trackPanel.right, picture.top+static_cast<int>(rowTop+p.row)), i});
             }
             const auto count = std::to_wstring(p.first+1) + L"\u2013" +
                 std::to_wstring(p.first+p.count) + L" / " + std::to_wstring(m_tracks.size());
-            const REAL counterSpace = (std::min)(countWidth+4*u, p.width*.4f);
-            PutText(g, hint, p.x+15*u, bottom-p.footer*.5f,
-                    smallFont, p.width-counterSpace-40*u, false, false, Pale);
-            PutText(g, count, right-15*u-counterSpace*.5f, bottom-p.footer*.5f,
-                    smallFont, counterSpace, true, false, Gold);
+            const REAL counterSpace = (std::min)(countWidth+4*unit, p.width*.4f);
+            PutText(g, hint, p.x+15*unit, bottom-p.footer*.5f,
+                    smallFont, p.width-counterSpace-40*unit, false, false, Pale, outline);
+            PutText(g, count, right-15*unit-counterSpace*.5f, bottom-p.footer*.5f,
+                    smallFont, counterSpace, true, false, accent, outline);
         }
         if (!m_tip.empty())
-            PutText(g,m_tip,w*.5f,h*.5f,28*u,w*.9f,true,true,Gold);
+            PutText(g,m_tip,w*.5f,h*.5f,28*u,w*.9f,true,true,accent,outline);
         g.Flush(FlushIntentionSync);
     }
     POINT dst = {picture.left, picture.top}, origin = {};
     SIZE size = {width,height};
-    BLENDFUNCTION blend = {AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    const bool animate = m_style.fade && !m_preview;
+    if (!animate) m_alpha = 255;
+    else if (!m_visible) m_alpha = 1;
+    BLENDFUNCTION blend = {AC_SRC_OVER,0,m_alpha,AC_SRC_ALPHA};
     HDC screen = ::GetDC(nullptr);
     const BOOL success = screen && ::UpdateLayeredWindow(m_window,screen,&dst,&size,
                            m_dc,&origin,0,&blend,ULW_ALPHA);
@@ -844,7 +936,8 @@ void CCinemaOSD::Draw(HWND owner, const CRect& picture)
         Hide();
         return;
     }
-    ::SetWindowPos(m_window, HWND_TOP, 0,0,0,0,
+    ::SetWindowPos(m_window, m_preview ? ::GetForegroundWindow() : HWND_TOP, 0,0,0,0,
                    SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
     m_visible = true;
+    if (animate && (m_alpha < 255 || m_target == 0)) FadeTo(255);
 }

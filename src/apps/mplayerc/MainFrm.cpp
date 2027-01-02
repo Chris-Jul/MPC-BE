@@ -233,6 +233,8 @@ BEGIN_MESSAGE_MAP(CMainFrame, CFrameWnd)
 	ON_COMMAND(ID_MENU_PLAYER_LONG, OnMenuPlayerLong)
 	ON_COMMAND(ID_MENU_FILTERS, OnMenuFilters)
 	ON_COMMAND(ID_MENU_AFTERPLAYBACK, OnMenuAfterPlayback)
+	ON_COMMAND(CinemaToggleId, OnCinemaToggle)
+	ON_COMMAND(CinemaChaptersId, OnCinemaChapters)
 	ON_COMMAND(ID_MENU_AUDIOLANG, OnMenuNavAudio)
 	ON_COMMAND(ID_MENU_SUBTITLELANG, OnMenuNavSubtitle)
 	ON_COMMAND(ID_MENU_JUMPTO, OnMenuNavJumpTo)
@@ -1316,15 +1318,40 @@ BOOL CMainFrame::PreCreateWindow(CREATESTRUCT& cs)
 	return TRUE;
 }
 
-// CinemaOSD: use the same video destination as the renderer, not the player window.
+void CMainFrame::CinemaPreview(HWND sheet, const CinemaStyle& style, int kind)
+{
+	if (!m_bInOptions || m_bClosingState) return;
+	if (kind != m_cinemaPreviewKind) m_CinemaOSD.Reset();
+	m_cinemaPreviewKind = kind;
+	m_cinemaPreviewStyle = style;
+	m_cinemaPreviewSheet = kind ? sheet : nullptr;
+	CinemaOSDTick(true);
+}
+
+void CMainFrame::CinemaCommand(bool chapters)
+{
+	if (m_bInOptions || m_bInMenu || !m_pVideoWnd) return;
+	const auto focus = ::GetFocus();
+	const auto view = m_pVideoWnd->GetSafeHwnd();
+	if (focus && focus != m_hWnd && focus != view && !::IsChild(view, focus)) return;
+	if (!CinemaOSDTick(true)) return;
+	m_CinemaOSD.Toggle(chapters);
+	CinemaOSDTick(true);
+}
+
+void CMainFrame::OnCinemaToggle() { CinemaCommand(false); }
+void CMainFrame::OnCinemaChapters() { CinemaCommand(true); }
+
 bool CMainFrame::CinemaOSDContext(CRect& picture, CRect& viewport)
 {
+	const bool preview = m_bInOptions && m_cinemaPreviewKind > 0 &&
+		m_cinemaPreviewSheet && ::GetForegroundWindow() == m_cinemaPreviewSheet;
 	if (m_eMediaLoadState != MLS_LOADED || GetPlaybackMode() != PM_FILE ||
 		m_bAudioOnly || m_bEndOfStream || !m_pVideoWnd ||
-		m_bInMenu || m_bInOptions || IsD3DFullScreenMode() ||
+		m_bInMenu || (m_bInOptions && !preview) || IsD3DFullScreenMode() ||
 		m_bIsMadVRExclusiveMode || m_bIsMPCVRExclusiveMode ||
 		!::IsWindow(m_pVideoWnd->GetSafeHwnd()) || !m_pVideoWnd->IsWindowVisible() ||
-		::GetForegroundWindow() != m_hWnd || IsIconic()) {
+		(!preview && ::GetForegroundWindow() != m_hWnd) || IsIconic()) {
 		return false;
 	}
 	GUITHREADINFO info = { sizeof(info) };
@@ -1339,7 +1366,10 @@ bool CMainFrame::CinemaOSDContext(CRect& picture, CRect& viewport)
 	viewport = m_CinemaViewport;
 	m_pVideoWnd->ClientToScreen(&picture);
 	m_pVideoWnd->ClientToScreen(&viewport);
-	m_CinemaOSD.RefinePicture(picture);
+	if ((preview ? m_cinemaPreviewStyle : AfxGetAppSettings().cinema.Current()).window)
+		picture = viewport;
+	else
+		m_CinemaOSD.RefinePicture(picture);
 	return true;
 }
 
@@ -1356,7 +1386,9 @@ bool CMainFrame::CinemaOSDTick(bool force)
 		return false;
 	}
 	m_CinemaOSD.Tick(m_hWnd, picture, viewport, state == State_Paused,
-		GetPos(), GetDur(), m_pCB.p, force);
+		GetPos(), GetDur(), m_pCB.p,
+		m_cinemaPreviewKind ? m_cinemaPreviewStyle : AfxGetAppSettings().cinema.Current(),
+		m_cinemaPreviewKind, force);
 	return true;
 }
 
@@ -1365,6 +1397,18 @@ bool CMainFrame::CinemaOSDKey(MSG* pMsg)
 	if (pMsg->message == WM_KEYUP && pMsg->wParam == VK_ESCAPE) {
 		m_CinemaEscapeDown = false;
 	}
+	// Ignore auto-repeat of the two configurable toggles, including Alt shortcuts.
+	if ((pMsg->message == WM_KEYDOWN || pMsg->message == WM_SYSKEYDOWN) &&
+			(pMsg->lParam & (1UL << 30)) && !m_bInOptions && !m_bInMenu &&
+			m_pVideoWnd && (pMsg->hwnd == m_hWnd || pMsg->hwnd == m_pVideoWnd->GetSafeHwnd())) {
+		const int modifiers = (::GetKeyState(VK_CONTROL) < 0 ? FCONTROL : 0) |
+			(::GetKeyState(VK_MENU) < 0 ? FALT : 0) | (::GetKeyState(VK_SHIFT) < 0 ? FSHIFT : 0);
+		for (const auto& binding : AfxGetAppSettings().wmcmds) {
+			if ((binding.cmd == CinemaToggleId || binding.cmd == CinemaChaptersId) &&
+				binding.key == pMsg->wParam && (binding.fVirt & (FCONTROL|FALT|FSHIFT)) == modifiers)
+				return true;
+		}
+	}
 	if (pMsg->message != WM_KEYDOWN ||
 		(::GetKeyState(VK_CONTROL) & 0x8000) ||
 		(::GetKeyState(VK_MENU) & 0x8000) ||
@@ -1372,7 +1416,7 @@ bool CMainFrame::CinemaOSDKey(MSG* pMsg)
 		return false;
 	}
 	const UINT key = static_cast<UINT>(pMsg->wParam);
-	if (key != VK_RETURN && key != VK_F9 && key != VK_ESCAPE &&
+	if (key != VK_RETURN && key != VK_ESCAPE &&
 		key != VK_UP && key != VK_DOWN && key != VK_PRIOR && key != VK_NEXT) {
 		return false;
 	}
@@ -1388,6 +1432,7 @@ bool CMainFrame::CinemaOSDKey(MSG* pMsg)
 		return true;
 	}
 	if (key == VK_ESCAPE && !repeat) m_CinemaEscapeDown = false;
+	if (key != VK_ESCAPE && !m_CinemaOSD.ListOpen()) return false;
 	if (!CinemaOSDTick(true)) return false;
 	REFERENCE_TIME target = -1;
 	UINT command = 0;
@@ -1961,7 +2006,7 @@ bool CMainFrame::OSDBarSetPos()
 			&& m_pVideoWnd == &m_wndView && !m_CinemaVideoRect.IsRectEmpty()) {
 		CRect picture, viewport;
 		if (!CinemaOSDContext(picture, viewport)) {
-			picture = m_CinemaVideoRect;
+			picture = AfxGetAppSettings().cinema.Current().window ? m_CinemaViewport : m_CinemaVideoRect;
 			m_wndView.ClientToScreen(&picture);
 		}
 		CRect visible;
@@ -5121,7 +5166,7 @@ void CMainFrame::OnStreamAudio(UINT nID)
 					if (SUCCEEDED(pSS->Info(newStream, nullptr, nullptr, nullptr, nullptr, &pszName, nullptr, nullptr))) {
 						CString strMessage;
 						strMessage.Format(ResStr(IDS_AUDIO_STREAM), newStream+1, cStreams, pszName);
-						m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
+						if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
 					}
 					break;
 				}
@@ -5174,7 +5219,7 @@ void CMainFrame::OnStreamAudio(UINT nID)
 					}
 					CString strMessage;
 					strMessage.Format(ResStr(IDS_AUDIO_STREAM), newStream+1, nStreamsAvailable, str);
-					m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
+					if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
 				}
 			}
 		}
@@ -5281,7 +5326,7 @@ void CMainFrame::OnStreamSub(UINT nID)
 						}
 					}
 
-					m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
+					if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
 					return;
 				}
 
@@ -5300,7 +5345,7 @@ void CMainFrame::OnStreamSub(UINT nID)
 				strMessage.Format(ResStr(IDS_SUBTITLE_STREAM), pName);
 				CoTaskMemFree(pName);
 
-				m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
+				if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
 			}
 		}
 
@@ -5407,7 +5452,7 @@ void CMainFrame::OnStreamSub(UINT nID)
 					}
 					CString strMessage;
 					strMessage.Format(ResStr(IDS_SUBTITLE_STREAM), stream_name);
-					m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
+					if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
 				}
 
 				if (m_pCAP) {
@@ -5441,7 +5486,7 @@ void CMainFrame::OnStreamSub(UINT nID)
 
 			if (!bIsDisabled && ((nNextStream < 0) || ((ULONG)nNextStream >= ulStreamsAvailable))) {
 				m_pDVDC->SetSubpictureState(FALSE, DVD_CMD_FLAG_Block, nullptr);
-				m_OSD.DisplayMessage(OSD_TOPLEFT, ResStr(IDS_SUBTITLE_STREAM_OFF));
+				if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, ResStr(IDS_SUBTITLE_STREAM_OFF));
 			}
 			else {
 				HRESULT hr = m_pDVDC->SelectSubpictureStream(nNextStream, DVD_CMD_FLAG_Block, nullptr);
@@ -5457,7 +5502,7 @@ void CMainFrame::OnStreamSub(UINT nID)
 						lang += L" [" + ResStr(IDS_AG_ERROR) + L"] ";
 					}
 					strMessage.Format(ResStr(IDS_SUBTITLE_STREAM), lang);
-					m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
+					if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
 				}
 			}
 		}
@@ -9445,18 +9490,19 @@ bool CMainFrame::CinemaSubtitlesEnabled()
 void CMainFrame::CinemaTrackCommand(UINT command)
 {
 	if (m_eMediaLoadState != MLS_LOADED || GetPlaybackMode() != PM_FILE) return;
+	const auto label = m_CinemaOSD.TrackName(command);
 	if (command == ID_SUBTITLES_ENABLE) {
-		// In the CinemaOSD list, this row always means disabled, not toggle.
-		if (CinemaSubtitlesEnabled()) ToggleSubtitleOnOff(true);
-		return;
+		if (CinemaSubtitlesEnabled()) ToggleSubtitleOnOff(false);
+	} else {
+		if (command >= ID_SUBTITLES_SUBITEM_START && command <= ID_SUBTITLES_SUBITEM_END) {
+			if (!CinemaSubtitlesEnabled()) ToggleSubtitleOnOff(false);
+		} else if (command < ID_AUDIO_SUBITEM_START || command > ID_AUDIO_SUBITEM_END) {
+			return;
+		}
+		SendMessageW(WM_COMMAND, command);
 	}
-	if (command >= ID_SUBTITLES_SUBITEM_START && command <= ID_SUBTITLES_SUBITEM_END) {
-		// A direct choice re-enables subtitles if they were turned off.
-		if (!CinemaSubtitlesEnabled()) ToggleSubtitleOnOff(false);
-	} else if (command < ID_AUDIO_SUBITEM_START || command > ID_AUDIO_SUBITEM_END) {
-		return;
-	}
-	SendMessageW(WM_COMMAND, command);
+	if (AfxGetAppSettings().cinema.Current().notifications && !label.empty())
+		m_OSD.DisplayMessage(OSD_TOPLEFT, label.c_str(), 2500);
 }
 
 bool CMainFrame::ShowCinemaTracks(CMenu& menu, bool subtitles)
@@ -16887,7 +16933,7 @@ void CMainFrame::UpdateSubtitle(bool fDisplayMessage, bool fApplyDefStyle)
 				if (SUCCEEDED(pSubStream->GetStreamInfo(i, &pName, nullptr))) {
 					CString strMessage;
 					strMessage.Format(ResStr(IDS_SUBTITLE_STREAM), pName);
-					m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
+					if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
 				}
 			}
 			return;
@@ -16897,7 +16943,7 @@ void CMainFrame::UpdateSubtitle(bool fDisplayMessage, bool fApplyDefStyle)
 	}
 
 	if (fDisplayMessage && m_iSubtitleSel < 0) {
-		m_OSD.DisplayMessage(OSD_TOPLEFT, ResStr(IDS_SUBTITLE_STREAM_OFF));
+		if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, ResStr(IDS_SUBTITLE_STREAM_OFF));
 	}
 
 	m_pCAP->SetSubPicProvider(nullptr);
@@ -17106,7 +17152,7 @@ void CMainFrame::ToggleSubtitleOnOff(bool bDisplayMessage/* = false*/)
 			int nLangs;
 			if (SUCCEEDED(m_pDVS->get_LanguageCount(&nLangs)) && nLangs) {
 				if (bHideSubtitles) {
-					m_OSD.DisplayMessage(OSD_TOPLEFT, ResStr(IDS_SUBTITLE_STREAM_OFF));
+					if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, ResStr(IDS_SUBTITLE_STREAM_OFF));
 				} else {
 					int iSelected = 0;
 					m_pDVS->get_SelectedLanguage(&iSelected);
@@ -17115,7 +17161,7 @@ void CMainFrame::ToggleSubtitleOnOff(bool bDisplayMessage/* = false*/)
 
 					CString	strMessage;
 					strMessage.Format(ResStr(IDS_SUBTITLE_STREAM), pName);
-					m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
+					if (AfxGetAppSettings().cinema.Current().notifications) m_OSD.DisplayMessage(OSD_TOPLEFT, strMessage);
 					CoTaskMemFree(pName);
 				}
 			}
@@ -17970,6 +18016,9 @@ void CMainFrame::ShowOptions(int idPage)
 
 	m_bInOptions = true;
 	INT_PTR dResult = options.DoModal();
+	m_cinemaPreviewSheet = nullptr;
+	m_cinemaPreviewKind = 0;
+	m_CinemaOSD.Reset();
 
 	if (bOnTop) {
 		SetWindowPos(&wndTopMost, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

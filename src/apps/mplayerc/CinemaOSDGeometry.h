@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "CinemaSettings.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -96,27 +97,61 @@ inline std::wstring CompactTrackLabel(const std::wstring& original)
     return label.empty() ? original : label;
 }
 
-// Layout in picture-local pixels. Keep the menu clear of the upper clocks
-// and the lower timing labels, whatever the video aspect ratio.
+inline std::wstring TrackLabel(const std::wstring& original, bool audio, const CinemaStyle& style)
+{
+    auto text = style.simplify ? CompactTrackLabel(original) : original;
+    if (audio && !style.details && !text.empty() && text.back() == L')') {
+        // Only strip a final technical suffix. Keep e.g. "(Audio 2)" or "(Commentary)".
+        const auto start = text.rfind(L" (");
+        if (start != std::wstring::npos && start > 0) {
+            const auto tail = text.substr(start);
+            static const std::wregex technical(
+                LR"((\b(?:k?Hz|chn|channels?|k?bit/s|kbps|Mbps|DTS|AC-?3|Atmos|TrueHD|Dolby|AAC|FLAC|PCM|Opus|Vorbis|MP3)\b))",
+                std::regex_constants::icase);
+            if (std::regex_search(tail, technical)) text.resize(start);
+        }
+    }
+    return text;
+}
+
+struct Metrics {
+    float u, side, top, bottom, timeUnit, barUnit, timeY, barY;
+};
+inline Metrics Measure(float w, float h, const CinemaStyle& style)
+{
+    const float u = (std::min)(w/1920.f, h/770.f);
+    const float side = (std::max)(6*u, w*style.horizontal/1000.f);
+    const float t = u*style.times/100.f, b = u*style.bar/100.f;
+    const float y = h-(std::max)(style.vertical*u, 15*b);
+    const float timeY = y - 18*b - 26*t;
+    const float top = style.vertical*u + 93*t;
+    return {u,side,top,timeY-63*t,t,b,timeY,y};
+}
+
 struct TrackPanel {
     float x, y, width, height, row, header, footer, scale;
     int first, count;
 };
-inline TrackPanel LayoutTracks(int width, int height, int total, int selected, float desiredWidth = 0)
+inline TrackPanel LayoutTracks(int width, int height, int total, int selected,
+                               float desiredWidth = 0, const CinemaStyle& style = {},
+                               bool subtitles = false)
 {
     if (width <= 0 || height <= 0 || total <= 0) return {};
     const float w = static_cast<float>(width), h = static_cast<float>(height);
-    const float u = (std::min)(w / 1920.0f, h / 770.0f);
+    const auto m = Measure(w,h,style);
+    const float scale = m.u * (subtitles ? style.subs : style.audio) / 80.f;
+    const float u = (std::min)(scale, (m.bottom-m.top)/120.f);
     const float row = 42*u, header = 46*u, footer = 32*u;
-    const float bottom = h - 147*u;
-    const int count = (std::min)(total, (std::max)(1,
-        static_cast<int>((bottom - 133*u - header - footer) / row)));
-    const int first = std::clamp(selected - count / 2, 0, total - count);
-    const float maxWidth = (std::min)(w * 0.68f, 1200*u);
-    const float panelWidth = desiredWidth > 0 ? (std::min)(maxWidth, (std::max)(240*u, desiredWidth)) : maxWidth;
+    const int limit = style.rows ? (std::min)(style.rows,total) : total;
+    const int count = (std::min)(limit, (std::max)(1,
+        static_cast<int>((m.bottom-m.top-header-footer)/row)));
+    const int first = std::clamp(selected-count/2,0,total-count);
+    const float maxWidth = (std::min)(w*.68f,1200*m.u);
+    const float panelWidth = desiredWidth > 0 ?
+        (std::min)(maxWidth,(std::max)(240*u,desiredWidth)) : maxWidth;
     const float panelHeight = header + row * count + footer;
-    return {w - w*.023f - panelWidth, bottom - panelHeight,
-        panelWidth, panelHeight, row, header, footer, u, first, count};
+    return {w-m.side-panelWidth,m.bottom-panelHeight,panelWidth,panelHeight,
+            row,header,footer,u,first,count};
 }
 
 } // namespace CinemaOSDGeometry

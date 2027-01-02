@@ -120,6 +120,7 @@ class COSD : public CWnd, public CDPI
 
 	CRect          m_MainWndRectCashed;
 	CString        m_strMessageCashed;
+	int m_cinemaPosition = -1;
 	OSD_MESSAGEPOS m_nMessagePosCashed = OSD_NOMESSAGE;
 	CString        m_OSD_FontCashed;
 	int            m_FontSizeCashed = 0;

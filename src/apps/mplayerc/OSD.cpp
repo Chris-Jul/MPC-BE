@@ -913,7 +913,8 @@ void COSD::DrawWnd()
 
 	const CAppSettings& s = AfxGetAppSettings();
 
-	if (m_MainWndRectCashed == m_MainWndRect
+	const int placement = s.cinema.Current().placement;
+	if (placement == m_cinemaPosition && m_MainWndRectCashed == m_MainWndRect
 			&& m_strMessageCashed == m_strMessage
 			&& m_nMessagePosCashed == m_nMessagePos
 			&& m_OSD_FontCashed == m_OSD_Font
@@ -922,6 +923,7 @@ void COSD::DrawWnd()
 		return;
 	}
 
+	m_cinemaPosition = placement;
 	m_MainWndRectCashed = m_MainWndRect;
 	m_strMessageCashed = m_strMessage;
 	m_nMessagePosCashed = m_nMessagePos;
@@ -963,23 +965,17 @@ void COSD::DrawWnd()
 	rectText.right = messageWidth;
 	rectText.InflateRect(0, 0, 10, 10);
 
-	CRect rectMessages;
-	switch (m_nMessagePos) {
-		case OSD_TOPLEFT :
-			rectMessages = CRect(0, 0, std::min((rectText.right + 10), (LONG)m_MainWndRect.Width() - 20), std::min((rectText.bottom + 2), (LONG)m_MainWndRect.Height() - 20));
-			break;
-		case OSD_TOPRIGHT :
-		default :
-			const int imax = std::max(0, m_MainWndRect.Width() - rectText.Width() - 30);
-			rectMessages = CRect(imax, 0, (m_MainWndRect.Width() - 20) + imax, std::min((rectText.bottom + 2), (LONG)m_MainWndRect.Height() - 20));
-			break;
-	}
-
 	temp_DC.SelectObject(temp_pOldBmt);
 	temp_BM.DeleteObject();
 	temp_DC.DeleteDC();
 
-	CRect wr(m_MainWndRect.left + 10 + rectMessages.left, m_MainWndRect.top + 10, rectMessages.Width() - rectMessages.left, rectMessages.Height());
+	const bool right = placement ? (placement == 2 || placement == 4) : m_nMessagePos != OSD_TOPLEFT;
+	const bool bottom = placement == 3 || placement == 4;
+	const int width = (std::min)(rectText.Width()+10, m_MainWndRect.Width()-20);
+	const int height = (std::min)(rectText.Height()+2, m_MainWndRect.Height()-20);
+	// The last two members are passed as extents to SetWindowPos.
+	CRect wr(right ? m_MainWndRect.right-10-width : m_MainWndRect.left+10,
+		bottom ? m_MainWndRect.bottom-10-height : m_MainWndRect.top+10, width, height);
 	if (SysVersion::IsWin8orLater()) {
 		// The message anchor is in screen coordinates, but the child
 		// OSD window is positioned relative to its actual parent.

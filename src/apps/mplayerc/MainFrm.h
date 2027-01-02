@@ -904,6 +904,8 @@ public:
 	afx_msg void OnMenuFilters();
 
 	afx_msg void OnMenuNavAudio();
+	afx_msg void OnCinemaToggle();
+	afx_msg void OnCinemaChapters();
 	afx_msg void OnMenuNavSubtitle();
 	afx_msg void OnMenuNavAudioOptions();
 	afx_msg void OnMenuNavSubtitleOptions();
@@ -1203,6 +1205,11 @@ public:
 	CImageList m_pTaskbarStateIconsImages;
 	COSD       m_OSD;
 	CCinemaOSD m_CinemaOSD;
+	HWND m_cinemaPreviewSheet = nullptr;
+	CinemaStyle m_cinemaPreviewStyle;
+	int m_cinemaPreviewKind = 0;
+	void CinemaPreview(HWND sheet, const CinemaStyle& style, int kind);
+	void CinemaCommand(bool chapters);
 	CRect m_CinemaVideoRect{0, 0, 0, 0};
 	CRect m_CinemaViewport{0, 0, 0, 0};
 	bool m_CinemaEscapeDown = false;

@@ -22,6 +22,7 @@
 #pragma once
 
 #include "SettingsDefines.h"
+#include "CinemaSettings.h"
 #include "FakeFilterMapper2.h"
 #include "FilterEnum.h"
 #include "VideoSettings.h"
@@ -358,6 +359,8 @@ public:
 	}
 
 	CString GetName() const {
+		if (cmd == CinemaToggleId) return L"CinemaOSD - Afficher / masquer";
+		if (cmd == CinemaChaptersId) return L"CinemaOSD - Chapitres";
 		return ResStr (dwname);
 	}
 
@@ -735,6 +738,7 @@ public:
 	bool			fUseWin7TaskBar;
 
 	// OSD
+	CinemaSettings cinema;
 	union {
 		struct {
 			UINT Enable : 1;
