@@ -1,4 +1,4 @@
-# MPC-BE 1.9.4 x64 – CinemaOSD 0.3 (TEST)
+# MPC-BE 1.9.4 x64 – CinemaOSD 0.3 (TEST2)
 
 Version de test native basée sur le tag officiel MPC-BE 1.9.4.
 Aucun lanceur, compagnon .NET, AutoHotkey, port HTTP ou service externe requis.
@@ -50,9 +50,11 @@ les filtres audio ni le moteur de rendu. Le menu sous-titres propose
 Haut/Bas, Page Haut/Bas, Entrée et Échap permettent de naviguer et valider ;
 un clic gauche sur une ligne sélectionne également la piste. Les longues
 listes défilent. Rappuyer sur le raccourci de la liste permet de la fermer.
-En contexte non compatible (DVD, audio seul, plein écran exclusif, absence
-d'image valide ou fenêtre non active), le menu natif reste disponible selon
-les règles de MPC-BE.
+**TEST2 :** Alt+A et Alt+S ouvrent exclusivement les sélecteurs CinemaOSD.
+Le menu historique au pointeur ne s'affiche plus depuis les commandes de
+sélection audio/sous-titres, même si le contexte vidéo n'est pas compatible.
+Une transition de focus temporaire liée à Alt est tolérée jusqu'à 750 ms.
+Les menus de réglages et menus contextuels généraux restent inchangés.
 
 ## Essai recommandé
 

@@ -1206,6 +1206,10 @@ public:
 	CRect m_CinemaVideoRect{0, 0, 0, 0};
 	CRect m_CinemaViewport{0, 0, 0, 0};
 	bool m_CinemaEscapeDown = false;
+	UINT m_CinemaPendingTrackMenu = 0;
+	ULONGLONG m_CinemaPendingTrackUntil = 0;
+	void RequestCinemaTrackMenu(bool subtitles);
+	void TryCinemaTrackMenu();
 	bool CinemaOSDContext(CRect& picture, CRect& viewport);
 	bool CinemaOSDTick(bool force = false);
 	bool CinemaOSDKey(MSG* pMsg);

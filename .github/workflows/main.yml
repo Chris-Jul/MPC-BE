@@ -1,4 +1,4 @@
-name: Build CinemaOSD 0.3 TEST - MPC-BE x64
+name: Build CinemaOSD 0.3 TEST2 - MPC-BE x64
 
 on:
   push:
@@ -54,7 +54,7 @@ jobs:
           $packages = @(Get-ChildItem '_bin/Packages' -Recurse -File -Filter 'MPC-BE*.x64.7z')
           if ($packages.Count -ne 1) { throw "Expected one x64 portable archive, found $($packages.Count)" }
           New-Item -ItemType Directory -Force artifact | Out-Null
-          $out = 'artifact/MPC-BE.1.9.4.x64-CinemaOSD-0.3-TEST.7z'
+          $out = 'artifact/MPC-BE.1.9.4.x64-CinemaOSD-0.3-TEST2.7z'
           Copy-Item $packages[0].FullName $out
           7z t $out
           if ($LASTEXITCODE -ne 0) { throw 'Portable archive failed integrity check' }
@@ -64,7 +64,7 @@ jobs:
       - name: Upload CinemaOSD x64 portable test
         uses: actions/upload-artifact@v7
         with:
-          name: MPC-BE-1.9.4-x64-CinemaOSD-0.3-TEST
+          name: MPC-BE-1.9.4-x64-CinemaOSD-0.3-TEST2
           path: artifact/
           if-no-files-found: error
           compression-level: 0

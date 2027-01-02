@@ -2622,6 +2622,7 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
 {
 	if (nIDEvent == TIMER_CINEMAOSD) {
 		CinemaOSDTick();
+		TryCinemaTrackMenu();
 		// Refresh the native notification anchor as the measured ratio changes.
 		OSDBarSetPos();
 		return;
@@ -8823,6 +8824,7 @@ void CMainFrame::KillTimersStop()
 	KillTimer(TIMER_CINEMAOSD);
 	m_CinemaOSD.Reset();
 	m_CinemaEscapeDown = false;
+	m_CinemaPendingTrackMenu = 0;
 	KillTimer(TIMER_STREAMPOSPOLLER2);
 	KillTimer(TIMER_STREAMPOSPOLLER);
 	KillTimer(TIMER_STATS);
@@ -9459,8 +9461,7 @@ void CMainFrame::CinemaTrackCommand(UINT command)
 
 bool CMainFrame::ShowCinemaTracks(CMenu& menu, bool subtitles)
 {
-	// Keep the familiar native popup for non-file playback, exclusive modes,
-	// dialogs and cases where the CinemaOSD has no valid video rectangle.
+	// Never present a track selector without a valid video playback context.
 	if (m_bClosingState || !CinemaOSDTick()) return false;
 
 	const bool enabled = !subtitles || CinemaSubtitlesEnabled();
@@ -9498,16 +9499,49 @@ bool CMainFrame::ShowCinemaTracks(CMenu& menu, bool subtitles)
 	return true;
 }
 
+void CMainFrame::RequestCinemaTrackMenu(bool subtitles)
+{
+	// Alt+A / Alt+S are accelerator commands, NOT native menu mnemonics.
+	// Mark the Alt press as used so its release cannot activate the menu bar.
+	m_bAltDownClean = false;
+	m_CinemaPendingTrackMenu = subtitles ? ID_MENU_SUBTITLELANG : ID_MENU_AUDIOLANG;
+	m_CinemaPendingTrackUntil = ::GetTickCount64() + 750;
+	TryCinemaTrackMenu();
+}
+
+void CMainFrame::TryCinemaTrackMenu()
+{
+	if (!m_CinemaPendingTrackMenu) return;
+	if (::GetTickCount64() >= m_CinemaPendingTrackUntil ||
+			m_bClosingState || m_eMediaLoadState != MLS_LOADED ||
+			GetPlaybackMode() != PM_FILE || m_bAudioOnly || m_bEndOfStream ||
+			::GetForegroundWindow() != m_hWnd || IsIconic() ||
+			IsD3DFullScreenMode() || m_bIsMadVRExclusiveMode || m_bIsMPCVRExclusiveMode) {
+		m_CinemaPendingTrackMenu = 0;
+		return;
+	}
+	// The accelerator can arrive while Windows is leaving an Alt/menu
+	// focus state. Retry briefly on the existing UI timer, never call OnMenu.
+	if (!CinemaOSDTick()) return;
+	const bool subtitles = m_CinemaPendingTrackMenu == ID_MENU_SUBTITLELANG;
+	m_CinemaPendingTrackMenu = 0;
+	if (subtitles) {
+		SetupSubtitleTracksSubMenu();
+		ShowCinemaTracks(m_SubtitlesMenu, true);
+	} else {
+		SetupAudioTracksSubMenu();
+		ShowCinemaTracks(m_AudioMenu, false);
+	}
+}
+
 void CMainFrame::OnMenuNavAudio()
 {
-	SetupAudioTracksSubMenu();
-	if (!ShowCinemaTracks(m_AudioMenu, false)) OnMenu(&m_AudioMenu);
+	RequestCinemaTrackMenu(false);
 }
 
 void CMainFrame::OnMenuNavSubtitle()
 {
-	SetupSubtitleTracksSubMenu();
-	if (!ShowCinemaTracks(m_SubtitlesMenu, true)) OnMenu(&m_SubtitlesMenu);
+	RequestCinemaTrackMenu(true);
 }
 
 void CMainFrame::OnMenuNavAudioOptions()
@@ -18163,6 +18197,7 @@ void CMainFrame::CloseMedia(BOOL bNextIsOpened/* = FALSE*/)
 	KillTimer(TIMER_CINEMAOSD);
 	m_CinemaOSD.Reset();
 	m_CinemaEscapeDown = false;
+	m_CinemaPendingTrackMenu = 0;
 	m_CinemaVideoRect.SetRectEmpty();
 	m_CinemaViewport.SetRectEmpty();
 	if (m_eMediaLoadState == MLS_CLOSING || m_eMediaLoadState == MLS_CLOSED) {
