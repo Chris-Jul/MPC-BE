@@ -147,6 +147,29 @@ void PutText(Graphics& g, std::wstring text, REAL x, REAL cy, REAL size,
     g.FillPath(&ink, &path);
 }
 
+// Match PutText's outlined glyph measurement so the panel fits actual text.
+REAL TrackTextWidth(const std::wstring& value, REAL size, bool bold)
+{
+    std::wstring text = value;
+    if (text.empty()) return 0;
+    if (text.size() > 240) {
+        while (text.size() > 239) TrimOne(text);
+        text += L'\u2026';
+    }
+    FontFamily regular(L"Segoe UI"), semibold(L"Segoe UI Semibold");
+    const FontFamily* family = bold && semibold.IsAvailable() ? &semibold : &regular;
+    const int style = bold && family == &regular ? FontStyleBold : FontStyleRegular;
+    if (!family->IsAvailable()) family = FontFamily::GenericSansSerif();
+    StringFormat format(StringFormat::GenericTypographic());
+    format.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
+    GraphicsPath path;
+    RectF bounds;
+    path.AddString(text.c_str(), static_cast<INT>(text.size()), family,
+                   style, size, PointF(0, 0), &format);
+    if (path.GetBounds(&bounds) != Ok) return 0;
+    return bounds.Width + (std::max)(1.3f, size * 0.122f);
+}
+
 void Pair(Graphics& g, const wchar_t* label, const std::wstring& value,
           REAL x, REAL y, REAL u, REAL width)
 {
@@ -486,6 +509,8 @@ bool CCinemaOSD::OpenTracks(const std::wstring& title, std::vector<TrackChoice> 
     }
     CloseTracks();
     m_trackTitle = title;
+    for (auto& choice : choices)
+        choice.name = CinemaOSDGeometry::CompactTrackLabel(Normalize(choice.name));
     m_tracks.swap(choices);
     for (int i = 0; i < static_cast<int>(m_tracks.size()); ++i) {
         if (m_tracks[i].active) {
@@ -749,13 +774,26 @@ void CCinemaOSD::Draw(HWND owner, const CRect& picture)
         m_trackHits.clear();
         m_trackPanel.SetRectEmpty();
         if (TracksOpen()) {
+            const REAL rowFont = 25.6f*u, smallFont = 18.4f*u;
+            const std::wstring hint = L"\u2191 \u2193   Entr\u00e9e   \u00c9chap";
+            const auto total = std::to_wstring(m_tracks.size());
+            const auto maxCount = total + L"\u2013" + total + L" / " + total;
+            const REAL hintWidth = TrackTextWidth(hint, smallFont, false);
+            const REAL countWidth = TrackTextWidth(maxCount, smallFont, false);
+            REAL desiredWidth = (std::max)(TrackTextWidth(m_trackTitle, rowFont, true)+32*u,
+                hintWidth + countWidth + 46*u);
+            for (const auto& item : m_tracks) {
+                desiredWidth = (std::max)(desiredWidth, 60*u +
+                    (std::max)(TrackTextWidth(item.name, rowFont, false),
+                               TrackTextWidth(item.name, rowFont, true)));
+            }
             const auto p = CinemaOSDGeometry::LayoutTracks(
-                width, height, static_cast<int>(m_tracks.size()), m_trackSelected);
+                width, height, static_cast<int>(m_tracks.size()), m_trackSelected, desiredWidth);
             const REAL right = p.x + p.width, bottom = p.y + p.height;
             Fill(g, Color(221, 12, 14, 17), p.x, p.y, p.width, p.height);
             Fill(g, Gold, p.x, p.y, p.width, 2*u);
-            PutText(g, m_trackTitle, p.x+22*u, p.y+p.header*.5f, 32*u,
-                    p.width-44*u, false, true, Gold);
+            PutText(g, m_trackTitle, p.x+15*u, p.y+p.header*.5f, rowFont,
+                    p.width-30*u, false, true, Gold);
             m_trackPanel.SetRect(picture.left + static_cast<int>(p.x),
                 picture.top + static_cast<int>(p.y),
                 picture.left + static_cast<int>(std::ceil(right)),
@@ -766,29 +804,30 @@ void CCinemaOSD::Draw(HWND owner, const CRect& picture)
                 const bool selected = i == m_trackSelected;
                 const auto& item = m_tracks[i];
                 if (selected) {
-                    Fill(g, Color(228, 172, 91, 13), p.x+8*u, rowTop+2*u,
-                         p.width-16*u, p.row-4*u);
+                    Fill(g, Color(228, 172, 91, 13), p.x+6*u, rowTop+2*u,
+                         p.width-12*u, p.row-4*u);
                 }
                 if (item.active) {
                     // A fixed mark column distinguishes the active stream
                     // from the orange keyboard selection.
-                    Pen check(Gold, 4*u);
+                    Pen check(Gold, 3*u);
                     check.SetLineJoin(LineJoinRound);
-                    g.DrawLine(&check, p.x+22*u, cy, p.x+30*u, cy+7*u);
-                    g.DrawLine(&check, p.x+30*u, cy+7*u, p.x+44*u, cy-8*u);
+                    g.DrawLine(&check, p.x+15*u, cy, p.x+21*u, cy+5*u);
+                    g.DrawLine(&check, p.x+21*u, cy+5*u, p.x+32*u, cy-6*u);
                 }
-                PutText(g, Normalize(item.name), p.x+60*u, cy, 32*u,
-                        p.width-80*u, false, selected, Pale);
+                PutText(g, item.name, p.x+43*u, cy, rowFont,
+                        p.width-60*u, false, selected, Pale);
                 m_trackHits.push_back({CRect(
                     m_trackPanel.left, picture.top+static_cast<int>(rowTop),
                     m_trackPanel.right, picture.top+static_cast<int>(rowTop+p.row)), i});
             }
             const auto count = std::to_wstring(p.first+1) + L"\u2013" +
                 std::to_wstring(p.first+p.count) + L" / " + std::to_wstring(m_tracks.size());
-            PutText(g, L"\u2191 \u2193   Entr\u00e9e   \u00c9chap", p.x+22*u, bottom-p.footer*.5f,
-                    23*u, p.width*.67f, false, false, Pale);
-            PutText(g, count, right-95*u, bottom-p.footer*.5f,
-                    23*u, 165*u, true, false, Gold);
+            const REAL counterSpace = (std::min)(countWidth+4*u, p.width*.4f);
+            PutText(g, hint, p.x+15*u, bottom-p.footer*.5f,
+                    smallFont, p.width-counterSpace-40*u, false, false, Pale);
+            PutText(g, count, right-15*u-counterSpace*.5f, bottom-p.footer*.5f,
+                    smallFont, counterSpace, true, false, Gold);
         }
         if (!m_tip.empty())
             PutText(g,m_tip,w*.5f,h*.5f,28*u,w*.9f,true,true,Gold);
