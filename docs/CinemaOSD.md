@@ -1,4 +1,4 @@
-# MPC-BE 1.9.4 x64 – CinemaOSD 0.3 (TEST2)
+# MPC-BE 1.9.4 x64 – CinemaOSD 0.3 (TEST3)
 
 Version de test native basée sur le tag officiel MPC-BE 1.9.4.
 Aucun lanceur, compagnon .NET, AutoHotkey, port HTTP ou service externe requis.
@@ -55,6 +55,13 @@ Le menu historique au pointeur ne s'affiche plus depuis les commandes de
 sélection audio/sous-titres, même si le contexte vidéo n'est pas compatible.
 Une transition de focus temporaire liée à Alt est tolérée jusqu'à 750 ms.
 Les menus de réglages et menus contextuels généraux restent inchangés.
+
+**TEST3 :** sélecteurs compacts (police -20 %, hauteur des lignes -25 %).
+Largeur calculée d'après les libellés, le titre et le pied de page, limitée à
+la largeur disponible. Les mentions entre crochets Default/Forced et les
+préfixes redondants sont masqués uniquement à l'affichage ; les noms explicites
+de piste (Forced, Audio 1, etc.) et les caractéristiques audio sont conservés.
+Les commandes de piste, la configuration audio et les timings sont inchangés.
 
 ## Essai recommandé
 
