@@ -1,4 +1,4 @@
-# MPC-BE 1.9.4 x64 – CinemaOSD 0.2 (TEST3)
+# MPC-BE 1.9.4 x64 – CinemaOSD 0.3 (TEST)
 
 Version de test native basée sur le tag officiel MPC-BE 1.9.4.
 Aucun lanceur, compagnon .NET, AutoHotkey, port HTTP ou service externe requis.
@@ -41,6 +41,19 @@ notifications GDI conservent leurs couleurs et leur durée habituelles.
 Le rectangle vidéo MPC-BE sert de repli quand la mesure du renderer est
 indisponible. Les chemins exclusifs Bitmap et madVR ne sont pas modifiés.
 
+**Nouveauté 0.3 :** les raccourcis natifs « menu audio » et « menu sous-titres »
+ouvrent un panneau CinemaOSD en bas à droite de la vidéo, au-dessus des
+timings, sur fond sombre avec sélection orange et indication de la piste active.
+Les libellés et la sélection utilisent les commandes de MPC-BE, sans changer
+les filtres audio ni le moteur de rendu. Le menu sous-titres propose
+« Désactivés » et la sélection d'une piste réactive les sous-titres si besoin.
+Haut/Bas, Page Haut/Bas, Entrée et Échap permettent de naviguer et valider ;
+un clic gauche sur une ligne sélectionne également la piste. Les longues
+listes défilent. Rappuyer sur le raccourci de la liste permet de la fermer.
+En contexte non compatible (DVD, audio seul, plein écran exclusif, absence
+d'image valide ou fenêtre non active), le menu natif reste disponible selon
+les règles de MPC-BE.
+
 ## Essai recommandé
 
 1. Décompresser dans un nouveau dossier, séparé du MPC-BE habituel. Fermer
@@ -54,6 +67,10 @@ indisponible. Les chemins exclusifs Bitmap et madVR ne sont pas modifiés.
    « Éclaircie », valider par Entrée : environ 30 secondes.
    Changer de piste audio et de sous-titres : la notification doit apparaître
    à l'intérieur du bord supérieur de l'image, hors bandes noires.
+   Ouvrir le menu de pistes audio, puis les sous-titres : la barre doit rester
+   visible, la liste être au-dessus des timings et la piste active cochée.
+   Vérifier Entrée, Échap, le clic direct, la désactivation/réactivation
+   des sous-titres et une liste longue.
 5. Ouvrir la mire 16:9 (12 chapitres) ; tester les flèches et Page Haut/Bas,
    les changements de taille, 1080p et 2160p, la pause et Échap.
 6. Tester un film HDR/Dolby Vision, les sous-titres, le changement de fichier,

@@ -1209,6 +1209,10 @@ public:
 	bool CinemaOSDContext(CRect& picture, CRect& viewport);
 	bool CinemaOSDTick(bool force = false);
 	bool CinemaOSDKey(MSG* pMsg);
+	bool CinemaOSDMouse(MSG* pMsg);
+	bool ShowCinemaTracks(CMenu& menu, bool subtitles);
+	bool CinemaSubtitlesEnabled();
+	void CinemaTrackCommand(UINT command);
 
 	CString		GetSystemLocalTime();
 	int			m_nCurSubtitle;

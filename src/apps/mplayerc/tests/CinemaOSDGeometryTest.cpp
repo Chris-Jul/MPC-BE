@@ -28,4 +28,20 @@ int main()
     check(FitPicture({0, 0, 1920, 1080}, 0), 0, 0, 1920, 1080);
     check(FitPicture({0, 0, 1920, 1080}, std::numeric_limits<double>::quiet_NaN()),
           0, 0, 1920, 1080);
+    // A long list must stay above the timing area and scroll to its selection.
+    for (const Rect picture : {Rect{0,0,1920,1080}, Rect{0,138,1920,941},
+                              Rect{0,276,3840,1883}, Rect{240,0,1680,1080},
+                              Rect{0,0,640,270}, Rect{0,0,120,80}}) {
+        const int w = picture.right-picture.left, h = picture.bottom-picture.top;
+        for (const int total : {1, 2, 8, 64}) {
+            for (int selected=0; selected<total; ++selected) {
+                const auto p = LayoutTracks(w,h,total,selected);
+                assert(p.x>=0 && p.y>=0 && p.width>0 && p.height>0);
+                assert(p.x+p.width<=w && p.y+p.height<h-120*p.scale);
+                assert(p.count>=1 && p.count<=total && p.first>=0);
+                assert(p.first+p.count<=total);
+                assert(selected>=p.first && selected<p.first+p.count);
+            }
+        }
+    }
 }

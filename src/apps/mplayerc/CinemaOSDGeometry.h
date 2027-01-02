@@ -67,4 +67,26 @@ inline Rect FitPicture(Rect frame, double ratio)
     return frame;
 }
 
+// Layout in picture-local pixels. Keep the menu clear of the upper clocks
+// and the lower timing labels, whatever the video aspect ratio.
+struct TrackPanel {
+    float x, y, width, height, row, header, footer, scale;
+    int first, count;
+};
+inline TrackPanel LayoutTracks(int width, int height, int total, int selected)
+{
+    if (width <= 0 || height <= 0 || total <= 0) return {};
+    const float w = static_cast<float>(width), h = static_cast<float>(height);
+    const float u = (std::min)(w / 1920.0f, h / 770.0f);
+    const float row = 56*u, header = 62*u, footer = 42*u;
+    const float bottom = h - 147*u;
+    const int count = (std::min)(total, (std::max)(1,
+        static_cast<int>((bottom - 133*u - header - footer) / row)));
+    const int first = std::clamp(selected - count / 2, 0, total - count);
+    const float panelWidth = (std::min)(w * 0.68f, 1200*u);
+    const float panelHeight = header + row * count + footer;
+    return {w - w*.023f - panelWidth, bottom - panelHeight,
+        panelWidth, panelHeight, row, header, footer, u, first, count};
+}
+
 } // namespace CinemaOSDGeometry

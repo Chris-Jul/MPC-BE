@@ -25,7 +25,15 @@ public:
     void Tick(HWND owner, const CRect& picture, const CRect& viewport,
               bool paused, REFERENCE_TIME position, REFERENCE_TIME duration,
               IDSMChapterBag* chapters, bool force = false);
-    bool Key(UINT key, bool repeat, REFERENCE_TIME& seekTarget);
+    struct TrackChoice {
+        UINT command;
+        std::wstring name;
+        bool active;
+    };
+    bool OpenTracks(const std::wstring& title, std::vector<TrackChoice> choices);
+    bool TracksOpen() const { return !m_tracks.empty(); }
+    bool TrackMouse(UINT message, POINT point, UINT& command);
+    bool Key(UINT key, bool repeat, REFERENCE_TIME& seekTarget, UINT& command);
     void Reset();
     // Refine MPC-BE geometry using FrankyRenderer's measured picture ratio.
     void RefinePicture(CRect& picture);
@@ -66,6 +74,15 @@ private:
     std::vector<Chapter> m_chapters;
     int m_selected = 0;
     std::wstring m_tip;
+
+    struct TrackHit { CRect rect; int index; };
+    std::vector<TrackChoice> m_tracks;
+    std::vector<TrackHit> m_trackHits;
+    std::wstring m_trackTitle;
+    CRect m_trackPanel{0, 0, 0, 0};
+    int m_trackSelected = 0, m_trackPressed = -1;
+    bool m_trackMouseDown = false;
+    void CloseTracks();
 
     int Current() const;
     bool WantsDisplay(ULONGLONG now) const;

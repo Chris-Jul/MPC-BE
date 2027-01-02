@@ -1390,18 +1390,40 @@ bool CMainFrame::CinemaOSDKey(MSG* pMsg)
 	if (key == VK_ESCAPE && !repeat) m_CinemaEscapeDown = false;
 	if (!CinemaOSDTick(true)) return false;
 	REFERENCE_TIME target = -1;
-	if (!m_CinemaOSD.Key(key, repeat, target)) return false;
+	UINT command = 0;
+	if (!m_CinemaOSD.Key(key, repeat, target, command)) return false;
 	if (key == VK_ESCAPE) m_CinemaEscapeDown = true;
 	if (target >= 0) {
 		SeekTo(target, false);
 	}
+	if (command) CinemaTrackCommand(command);
+	CinemaOSDTick(true);
+	return true;
+}
+
+bool CMainFrame::CinemaOSDMouse(MSG* pMsg)
+{
+	if (!m_CinemaOSD.TracksOpen() ||
+		(pMsg->message != WM_LBUTTONDOWN && pMsg->message != WM_LBUTTONUP &&
+		 pMsg->message != WM_LBUTTONDBLCLK)) {
+		return false;
+	}
+	const HWND view = m_pVideoWnd ? m_pVideoWnd->GetSafeHwnd() : nullptr;
+	if (!view || (pMsg->hwnd != m_hWnd && pMsg->hwnd != view &&
+		!::IsChild(view, pMsg->hwnd))) {
+		return false;
+	}
+	if (!CinemaOSDTick()) return false;
+	UINT command = 0;
+	if (!m_CinemaOSD.TrackMouse(pMsg->message, pMsg->pt, command)) return false;
+	if (command) CinemaTrackCommand(command);
 	CinemaOSDTick(true);
 	return true;
 }
 
 BOOL CMainFrame::PreTranslateMessage(MSG* pMsg)
 {
-	if (CinemaOSDKey(pMsg)) return TRUE;
+	if (CinemaOSDKey(pMsg) || CinemaOSDMouse(pMsg)) return TRUE;
 
 	if (pMsg->message == WM_KEYDOWN) {
 		if (pMsg->wParam == VK_ESCAPE) {
@@ -9409,16 +9431,83 @@ void CMainFrame::OnSelectStream(UINT nID)
 	OpenSetupStatusBar();
 }
 
+bool CMainFrame::CinemaSubtitlesEnabled()
+{
+	if (m_pDVS) {
+		bool hidden = false;
+		if (SUCCEEDED(m_pDVS->get_HideSubtitles(&hidden))) return !hidden;
+	}
+	return AfxGetAppSettings().fEnableSubtitles;
+}
+
+void CMainFrame::CinemaTrackCommand(UINT command)
+{
+	if (m_eMediaLoadState != MLS_LOADED || GetPlaybackMode() != PM_FILE) return;
+	if (command == ID_SUBTITLES_ENABLE) {
+		// In the CinemaOSD list, this row always means disabled, not toggle.
+		if (CinemaSubtitlesEnabled()) ToggleSubtitleOnOff(true);
+		return;
+	}
+	if (command >= ID_SUBTITLES_SUBITEM_START && command <= ID_SUBTITLES_SUBITEM_END) {
+		// A direct choice re-enables subtitles if they were turned off.
+		if (!CinemaSubtitlesEnabled()) ToggleSubtitleOnOff(false);
+	} else if (command < ID_AUDIO_SUBITEM_START || command > ID_AUDIO_SUBITEM_END) {
+		return;
+	}
+	SendMessageW(WM_COMMAND, command);
+}
+
+bool CMainFrame::ShowCinemaTracks(CMenu& menu, bool subtitles)
+{
+	// Keep the familiar native popup for non-file playback, exclusive modes,
+	// dialogs and cases where the CinemaOSD has no valid video rectangle.
+	if (m_bClosingState || !CinemaOSDTick()) return false;
+
+	const bool enabled = !subtitles || CinemaSubtitlesEnabled();
+	const UINT first = subtitles ? ID_SUBTITLES_SUBITEM_START : ID_AUDIO_SUBITEM_START;
+	const UINT last = subtitles ? ID_SUBTITLES_SUBITEM_END : ID_AUDIO_SUBITEM_END;
+	std::vector<CCinemaOSD::TrackChoice> tracks;
+	const UINT count = menu.GetMenuItemCount();
+	if (count == UINT(-1)) return false;
+	for (UINT i = 0; i < count; ++i) {
+		const UINT command = menu.GetMenuItemID(i);
+		if (command < first || command > last) continue;
+		const UINT flags = menu.GetMenuState(i, MF_BYPOSITION);
+		if (flags == UINT(-1) || (flags & MF_SEPARATOR)) continue;
+		// Subtitle track rows in the native menu are sometimes disabled when
+		// subtitles are globally hidden. Selecting one here re-enables them.
+		if ((flags & (MF_DISABLED | MF_GRAYED)) && enabled) continue;
+		CString label;
+		menu.GetMenuString(i, label, MF_BYPOSITION);
+		label.Replace(L"&&", L"&");
+		if (label.IsEmpty()) label = ResStr(IDS_AG_UNKNOWN);
+		tracks.push_back({command, std::wstring(label.GetString()),
+			enabled && (flags & MF_CHECKED) != 0});
+	}
+	if (tracks.empty()) return false;
+	if (subtitles) {
+		tracks.insert(tracks.begin(), {ID_SUBTITLES_ENABLE, L"D\u00e9sactiv\u00e9s", !enabled});
+	}
+	if (!m_CinemaOSD.OpenTracks(subtitles ? L"SOUS-TITRES" : L"PISTES AUDIO", std::move(tracks))) {
+		return false;
+	}
+	// Focus the video so the existing remote/keyboard routing works even
+	// when the selector was opened from a toolbar control.
+	if (m_pVideoWnd) m_pVideoWnd->SetFocus();
+	CinemaOSDTick(true);
+	return true;
+}
+
 void CMainFrame::OnMenuNavAudio()
 {
 	SetupAudioTracksSubMenu();
-	OnMenu(&m_AudioMenu);
+	if (!ShowCinemaTracks(m_AudioMenu, false)) OnMenu(&m_AudioMenu);
 }
 
 void CMainFrame::OnMenuNavSubtitle()
 {
 	SetupSubtitleTracksSubMenu();
-	OnMenu(&m_SubtitlesMenu);
+	if (!ShowCinemaTracks(m_SubtitlesMenu, true)) OnMenu(&m_SubtitlesMenu);
 }
 
 void CMainFrame::OnMenuNavAudioOptions()
