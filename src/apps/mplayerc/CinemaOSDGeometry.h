@@ -8,6 +8,9 @@
 #include <charconv>
 #include <cmath>
 #include <string_view>
+#include <string>
+#include <regex>
+#include <cwctype>
 
 namespace CinemaOSDGeometry {
 
@@ -67,23 +70,50 @@ inline Rect FitPicture(Rect frame, double ratio)
     return frame;
 }
 
+// Display only: never change the menu command or splitter metadata.
+inline std::wstring CompactTrackLabel(const std::wstring& original)
+{
+    static const std::wregex flags(LR"(\s*\[\s*(?:default|forced)(?:\s*,\s*(?:default|forced))*\s*\])",
+                                  std::regex_constants::icase);
+    auto trim = [](std::wstring value) {
+        while (!value.empty() && std::iswspace(value.front())) value.erase(0, 1);
+        while (!value.empty() && std::iswspace(value.back())) value.pop_back();
+        return value;
+    };
+    auto label = trim(std::regex_replace(original, flags, L""));
+    const auto comma = label.find(L',');
+    if (comma != std::wstring::npos) {
+        const auto first = trim(label.substr(0, comma));
+        const auto second = trim(label.substr(comma + 1));
+        if (!first.empty() && second.size() >= first.size() &&
+            std::equal(first.begin(), first.end(), second.begin(),
+                [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }) &&
+            (second.size() == first.size() || std::iswspace(second[first.size()]) ||
+             second[first.size()] == L'(')) {
+            label = second;
+        }
+    }
+    return label.empty() ? original : label;
+}
+
 // Layout in picture-local pixels. Keep the menu clear of the upper clocks
 // and the lower timing labels, whatever the video aspect ratio.
 struct TrackPanel {
     float x, y, width, height, row, header, footer, scale;
     int first, count;
 };
-inline TrackPanel LayoutTracks(int width, int height, int total, int selected)
+inline TrackPanel LayoutTracks(int width, int height, int total, int selected, float desiredWidth = 0)
 {
     if (width <= 0 || height <= 0 || total <= 0) return {};
     const float w = static_cast<float>(width), h = static_cast<float>(height);
     const float u = (std::min)(w / 1920.0f, h / 770.0f);
-    const float row = 56*u, header = 62*u, footer = 42*u;
+    const float row = 42*u, header = 46*u, footer = 32*u;
     const float bottom = h - 147*u;
     const int count = (std::min)(total, (std::max)(1,
         static_cast<int>((bottom - 133*u - header - footer) / row)));
     const int first = std::clamp(selected - count / 2, 0, total - count);
-    const float panelWidth = (std::min)(w * 0.68f, 1200*u);
+    const float maxWidth = (std::min)(w * 0.68f, 1200*u);
+    const float panelWidth = desiredWidth > 0 ? (std::min)(maxWidth, (std::max)(240*u, desiredWidth)) : maxWidth;
     const float panelHeight = header + row * count + footer;
     return {w - w*.023f - panelWidth, bottom - panelHeight,
         panelWidth, panelHeight, row, header, footer, u, first, count};
